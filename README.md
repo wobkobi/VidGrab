@@ -2,7 +2,7 @@
 
 YouTube videos, Shorts and playlists, downloaded from Firefox on Windows in one click.
 
-**Version 2.8.0** · [Add-on on AMO](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Helper download](https://github.com/wobkobi/VidGrab/releases/latest) · [Changelog](CHANGELOG.md)
+**Version 2.11.0** · [Add-on on AMO](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Helper download](https://github.com/wobkobi/VidGrab/releases/latest) · [Changelog](CHANGELOG.md)
 
 > **Just want it working?** Install **[VidGrab for YouTube](https://addons.mozilla.org/firefox/addon/vidgrab/)** from addons.mozilla.org, then download **[VidGrab-Setup.exe](https://github.com/wobkobi/VidGrab/releases/latest)** and double-click it once. [Setup](#setup) covers the SmartScreen warning.
 >
