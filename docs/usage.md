@@ -1,0 +1,75 @@
+# Using VidGrab
+
+Firefox starts the helper when the add-on needs it. While Firefox is open the add-on checks in every 30 seconds, which keeps the helper running. It exits about 5 minutes after Firefox closes, once nothing is downloading.
+
+## Watch pages and Shorts
+
+A split button sits next to Like (on Shorts, in the action bar).
+
+- **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
+- **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
+- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size and clip times. **Save as default** changes what the main button does.
+- **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
+
+The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
+
+## Three-dot menu
+
+On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). It downloads with your default options; a notice in the bottom-left corner confirms it and progress is in the popup.
+
+## Playlists
+
+A **Download playlist** button in the page header opens the panel in list mode.
+
+- Choose all items or a range such as `1-10,15`.
+- Quality is a maximum; items that don't reach it download at their best.
+- The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger playlist queues the first 1000 and says where the rest start. Both limits are in Options.
+
+## Clips
+
+On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:05` or plain seconds. An empty start means the beginning and an empty end the end of the video. **Now** next to each field takes the player's current time.
+
+- The times stay filled in when the panel closes, so you can press **Now** for the start, click the video to keep watching, then reopen the panel and press **Now** for the end.
+- Only that part is downloaded, cut on the exact second (ffmpeg re-encodes the cut).
+- It is saved as `Title (1m30s-4m05s).mp4` or `.mp3`, so a clip never replaces the whole video or another clip.
+- Clips combine with **Max size**, which then only has to fit the clip. That is the easy way to get a sharp Discord upload out of a long video.
+- A clip is never saved as a default.
+
+## Size limit
+
+Set **Max size** in the panel (presets from 10 MB to 1 GB, including 20 MB for Discord, or any custom size). The video is saved as an MP4 that fits, named `Title (20 MB).mp4` so it never replaces a normal download of the same video.
+
+- **Codec**: H.264 plays everywhere. AV1 looks clearly better at the same size but encodes slower, and some phones and older devices cannot play it.
+- **Progress**: the job shows "converting" with its own progress while it encodes. Pausing during the conversion keeps the download and restarts the conversion on resume.
+- **Too long to fit**: a video that won't fit even at the lowest quality (50 kbps of video at 10 fps, 32 kbps mono sound) fails with the longest length that would fit. Use a clip instead.
+
+How the helper picks the resolution, frame rate, sound and encoder is under [How Max size works](how-it-works.md#max-size).
+
+## Sound in MP4
+
+MP4 downloads prefer AAC sound. When YouTube only has sound that MP4 players handle badly (Opus, Vorbis, FLAC), the sound is re-encoded to AAC (160 kbps stereo, 128 mono, 64 per channel for surround) and the picture is copied untouched.
+
+## Popup
+
+Click the toolbar icon for:
+
+- Helper status, ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out.
+- Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
+- Pause, resume, cancel and retry. Finished jobs have **Open** and **Show in folder**.
+- **Clear finished** removes finished jobs from the list (the files stay). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
+
+The queue lives in memory only, so it is empty after the helper restarts.
+
+## Notifications
+
+One per finished or failed single video, and one summary per playlist when its last item finishes. Clicking a notification shows the (first) downloaded file in its folder.
+
+## Saved files
+
+- **Where**: your Downloads folder. Playlist items go into `Downloads\<playlist title>\`.
+- **Names**: `Title.ext`. An existing file is never replaced: if the name is taken the download is saved as `Title (2).ext`, `Title (3).ext` and so on.
+- **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. The folder is removed once it is empty.
+- **Names while downloading**: files carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up. The id is dropped once it finishes. A file of the old `Title [id].ext` form already in the folder counts as downloaded and keeps its name.
+- **Tags**: every file gets the title, channel (as artist), upload date, description and video URL. Video files also get a stream summary such as `1920x1080, 30 fps, avc1.640028` in the comment tag, which Explorer shows under Properties > Details.
+
+See also [Options](options.md) and [Troubleshooting](troubleshooting.md).
