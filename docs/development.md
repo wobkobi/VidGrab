@@ -1,6 +1,6 @@
-# Contributing
+# Development
 
-## Development
+## Building and testing
 
 Needs Windows, Go 1.22+, Node.js and `windres` (from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) or MSYS2's mingw-w64 binutils, on `PATH`) to embed the helper's icon and version details. The helper's tests only build on Windows.
 
