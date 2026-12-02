@@ -55,32 +55,17 @@ func TestPlaylistUrls(t *testing.T) {
 	}
 }
 
-func TestChannelUrls(t *testing.T) {
-	cases := []struct{ url, canonical string }{
-		{"https://www.youtube.com/@jawed", "https://www.youtube.com/@jawed/videos"},
-		{"https://www.youtube.com/@jawed/videos", "https://www.youtube.com/@jawed/videos"},
-		{"https://www.youtube.com/@jawed/shorts", "https://www.youtube.com/@jawed/shorts"},
-		{"https://www.youtube.com/@jawed/featured", "https://www.youtube.com/@jawed/videos"},
-		{"https://www.youtube.com/@some.name-x_y/streams", "https://www.youtube.com/@some.name-x_y/streams"},
-		{"https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A", "https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A/videos"},
-		{"https://www.youtube.com/c/GoogleSearchStories/videos", "https://www.youtube.com/c/GoogleSearchStories/videos"},
-		{"https://www.youtube.com/user/jawed", "https://www.youtube.com/user/jawed/videos"},
-		{"https://www.youtube.com/@%E6%97%A5%E6%9C%AC%E8%AA%9E/streams", "https://www.youtube.com/@%E6%97%A5%E6%9C%AC%E8%AA%9E/streams"},
-		{"https://www.youtube.com/@日本語", "https://www.youtube.com/@%E6%97%A5%E6%9C%AC%E8%AA%9E/videos"},
-		{"https://www.youtube.com/@_under", "https://www.youtube.com/@_under/videos"},
-	}
-	for _, c := range cases {
-		parsed, err := Classify(c.url)
-		if err != nil || parsed.Kind != KindChannel || parsed.Canonical != c.canonical {
-			t.Errorf("Classify(%q) = %+v, %v; want canonical %q", c.url, parsed, err, c.canonical)
+func TestChannelUrlsRejected(t *testing.T) {
+	for _, url := range []string{
+		"https://www.youtube.com/@jawed",
+		"https://www.youtube.com/@jawed/videos",
+		"https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A",
+		"https://www.youtube.com/c/GoogleSearchStories/videos",
+		"https://www.youtube.com/user/jawed",
+	} {
+		if _, err := Classify(url); err == nil {
+			t.Errorf("Classify(%q) accepted a channel URL", url)
 		}
-	}
-}
-
-func TestUnicodeHandleIDIsDecoded(t *testing.T) {
-	parsed, err := Classify("https://www.youtube.com/@%D0%BA%D0%BE%D1%82")
-	if err != nil || parsed.ID != "@кот" {
-		t.Fatalf("got %+v, %v", parsed, err)
 	}
 }
 
@@ -150,11 +135,8 @@ func TestRejectionMessages(t *testing.T) {
 		{"https://www.youtube.com/watch?v=" + testVID + "&v=dQw4w9WgXcQ", "Duplicate 'v' parameter"},
 		{"https://www.youtube.com/watch?v=short", "Invalid video ID"},
 		{"https://www.youtube.com/playlist?list=", "Invalid playlist URL"},
-		{"https://www.youtube.com/@..", "Invalid channel handle"},
-		{"https://www.youtube.com/c/..", "Invalid channel name"},
-		{"https://www.youtube.com/channel/x", "Invalid channel ID"},
-		{"https://www.youtube.com/@jawed/community", "Unsupported channel page"},
-		{"https://www.youtube.com/", "Not a video, playlist or channel URL"},
+		{"https://www.youtube.com/", "Not a video or playlist URL"},
+		{"https://www.youtube.com/@jawed", "Not a video or playlist URL"},
 		{"https://user:pass@www.youtube.com/", "Not a valid YouTube URL"},
 		{"https://www.youtube.com/watch?v=" + testVID + ";x", "Invalid video ID"},
 		{"https://youtu.be/x", "Not a valid YouTube URL"},

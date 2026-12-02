@@ -348,15 +348,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
   // Page detection
 
-  const CHANNEL_RE = /^\/(@[^/]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)(?:\/([^/]+))?\/?$/;
-  // Tabs the backend lists as-is; any other channel tab maps to "videos" (matches backend CHANNEL_TABS)
-  const CHANNEL_TABS = new Set(["videos", "shorts", "streams"]);
-
   /**
    * Classify a YouTube URL and derive the canonical URL sent to the backend.
-   * Channel pages keep their Shorts or Live tab when viewing it, otherwise map to the Videos tab.
    * @param {string} [href] - URL to classify; defaults to the current page.
-   * @returns {{type: "watch"|"shorts"|"playlist"|"channel"|"other", url: string|null, videoId: string|null, href: string}} Page description.
+   * @returns {{type: "watch"|"shorts"|"playlist"|"other", url: string|null, videoId: string|null, href: string}} Page description.
    */
   content.detectPage = function (href = location.href) {
     const page = { type: "other", url: null, videoId: null, href };
@@ -390,11 +385,6 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       return page;
     }
 
-    const channel = CHANNEL_RE.exec(path);
-    if (channel) {
-      const tab = CHANNEL_TABS.has(channel[2]) ? channel[2] : "videos";
-      return { ...page, type: "channel", url: `${origin}/${channel[1]}/${tab}` };
-    }
     return page;
   };
 

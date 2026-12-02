@@ -182,7 +182,7 @@ YTDL.format = (function () {
    * The YouTube video id in a watch, Shorts, live or youtu.be link, so a job's link can be
    * matched to a tab open on the same video whatever its other parameters (time, playlist).
    * @param {unknown} url - Link to read.
-   * @returns {string|null} The video id, or null for anything else (a playlist, a channel, not YouTube).
+   * @returns {string|null} The video id, or null for anything else (a playlist, not YouTube).
    */
   function videoId(url) {
     let parsed;

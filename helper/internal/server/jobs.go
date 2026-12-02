@@ -61,9 +61,6 @@ var (
 	// its working "Title [id].<tag>.source.mp4" and the "Title [id].<tag>.sized.mp4" being
 	// encoded
 	partialRe = regexp.MustCompile(`(\.part(-Frag\d+)?|\.ytdl|\.f\d+[\p{L}\p{N}_-]*\.[\p{L}\p{N}_]+|\.temp\.[\p{L}\p{N}_]+|\.source\.[\p{L}\p{N}_]+|\.sized\.mp4)$`)
-	// yt-dlp titles a channel tab listing "<Channel> - Videos" (or Shorts/Live); the folder uses
-	// the channel name alone
-	channelTabSuffixRe = regexp.MustCompile(`[\s\p{Z}]+-[\s\p{Z}]+(Videos|Shorts|Live)$`)
 	// "%" is unsafe too because the folder becomes part of yt-dlp's output template
 	unsafeNameRe  = regexp.MustCompile(`[<>:"/\\|?*%\x00-\x1f]`)
 	reservedNames = func() map[string]bool {
@@ -560,11 +557,6 @@ func expandEntries(info map[string]any, parsed core.ParsedUrl, options core.JobO
 	if groupTitle == "" {
 		groupTitle = parsed.ID
 	}
-	if parsed.Kind == core.KindChannel {
-		if trimmed := channelTabSuffixRe.ReplaceAllString(groupTitle, ""); trimmed != "" {
-			groupTitle = trimmed
-		}
-	}
 	outDir := filepath.Join(root, SanitiseFolderName(groupTitle, "Playlist"))
 	groupID := newJobID()
 	jobs = make([]*job, 0, len(selected))
@@ -575,10 +567,6 @@ func expandEntries(info map[string]any, parsed core.ParsedUrl, options core.JobO
 		}
 		j := newJob(watch, e.id, options, outDir, e.title, groupID, groupTitle)
 		j.channel = e.channel
-		// Entries of a channel listing often leave out their channel, which is the list itself
-		if j.channel == "" && parsed.Kind == core.KindChannel {
-			j.channel = groupTitle
-		}
 		jobs = append(jobs, j)
 	}
 	return jobs, next, nil
@@ -1017,11 +1005,12 @@ func (q *JobQueue) run(j *job, runID int) {
 	}()
 	ffmpeg := q.ffmpeg()
 	tools := q.tools()
-	if err := os.MkdirAll(j.outDir, 0o755); err != nil {
+	if err := os.MkdirAll(core.PartsDir(j.outDir), 0o755); err != nil {
 		log.Printf("jobs: could not create %s for %s: %v", j.outDir, j.videoID, err)
 		q.settle(j, runID, outcome{errMsg: "Could not start yt-dlp", detail: err.Error()})
 		return
 	}
+	hideDir(core.PartsDir(j.outDir))
 	if j.options.SizeLimited() {
 		// ffmpeg was there when the job was created but may have gone since; a plain
 		// download would silently ignore the limit
@@ -1057,7 +1046,15 @@ func (q *JobQueue) run(j *job, runID int) {
 // stopped fix leaves the download as it was, since it still holds everything.
 func (q *JobQueue) fixMP4Audio(j *job, runID int, tools core.Tools, path, acodec string, channels int) outcome {
 	kept := outcome{filepath: path}
-	temp := strings.TrimSuffix(path, filepath.Ext(path)) + ".audio.mp4"
+	// yt-dlp is done with the parts folder, so make sure it is there for ffmpeg's output
+	parts := core.PartsDir(j.outDir)
+	if err := os.MkdirAll(parts, 0o755); err != nil {
+		log.Printf("jobs: could not create %s for %s: %v", parts, j.videoID, err)
+		return kept
+	}
+	hideDir(parts)
+	base := filepath.Base(path)
+	temp := filepath.Join(parts, strings.TrimSuffix(base, filepath.Ext(base))+".audio.mp4")
 	log.Printf("jobs: %s has %s sound in MP4, re-encoding it to AAC %dk", j.videoID, acodec, core.FixAudioKbps(channels))
 	argv := core.MP4AudioFixArgs(core.FfmpegPath(tools), path, temp, channels)
 	code, err := q.runProcess(j, runID, argv, func(string) {})
@@ -1209,6 +1206,7 @@ func (q *JobQueue) settle(j *job, runID int, res outcome) {
 	if dropWork {
 		q.removeWork(j, res.keep)
 	}
+	q.removePartsDirIfIdle(j.outDir)
 	q.mu.Lock()
 	q.pruneFinishedLocked()
 	q.scheduleLocked()
@@ -1230,17 +1228,39 @@ func (q *JobQueue) removePartials(j *job) {
 	}
 	q.mu.Unlock()
 	marker := "[" + j.videoID + "]"
-	entries, err := os.ReadDir(j.outDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.Contains(name, marker) || !partialRe.MatchString(name) {
+	// The output folder still gets checked for partials left by helpers that wrote them there
+	for _, dir := range []string{core.PartsDir(j.outDir), j.outDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
 			continue
 		}
-		removeWithRetry(filepath.Join(j.outDir, name))
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.Contains(name, marker) && partialRe.MatchString(name) {
+				removeWithRetry(filepath.Join(dir, name))
+			}
+		}
 	}
+	q.removePartsDirIfIdle(j.outDir)
+}
+
+// removePartsDirIfIdle deletes outDir's intermediates folder when it is empty and no job is
+// running into outDir. A running job may not have written its first .part yet, and yt-dlp
+// creates the folder only once before opening it, so removing it then would fail that job. A
+// paused download keeps its pieces there, so a non-empty folder stays.
+//
+// The check and the removal both happen under q.mu, and run() creates the folder after
+// scheduleLocked has marked the job running, so a job starting now is either seen as running
+// or recreates the folder itself.
+func (q *JobQueue) removePartsDirIfIdle(outDir string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, other := range q.jobs {
+		if other.running && other.outDir == outDir {
+			return
+		}
+	}
+	_ = os.Remove(core.PartsDir(outDir))
 }
 
 // readLines calls fn for every line of r until EOF, decoding invalid UTF-8 as U+FFFD.

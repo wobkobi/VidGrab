@@ -19,9 +19,9 @@ YTDL.constants = (function () {
     }),
     concurrency: 2,
     fragments: 4,
-    // Videos the options panel lists for a playlist or channel; more takes longer to open
+    // Videos the options panel lists for a playlist; more takes longer to open
     list_limit: 200,
-    // Most videos one playlist or channel download queues; "All" on a bigger one stops here
+    // Most videos one playlist download queues; "All" on a bigger one stops here
     group_limit: 1000,
     // Finished downloads the popup keeps before the oldest successful ones are forgotten
     keep_finished: 500,

@@ -1,6 +1,6 @@
 # VidGrab
 
-YouTube videos, Shorts, playlists and channels, downloaded from Firefox on Windows in one click.
+YouTube videos, Shorts and playlists, downloaded from Firefox on Windows in one click.
 
 **Version 2.8.0** · [Add-on on AMO](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Helper download](https://github.com/wobkobi/VidGrab/releases/latest) · [Changelog](CHANGELOG.md)
 
@@ -8,7 +8,7 @@ YouTube videos, Shorts, playlists and channels, downloaded from Firefox on Windo
 >
 > **Windows only.** The add-on needs its helper program, which runs on Windows 10 and 11.
 
-- **One click**: a download button on watch pages, Shorts, the three-dot menu, playlists and channels.
+- **One click**: a download button on watch pages, Shorts, the three-dot menu and playlists.
 - **Video or audio**: pick the quality, codec and MP4 or MKV, or save MP3 or M4A.
 - **Clips and size limits**: cut out part of a video, or shrink it to fit Discord's 20 MB or any other limit.
 - **A proper queue**: parallel downloads with pause, resume, cancel and retry in the toolbar popup, and a notification when each one finishes.
@@ -49,18 +49,19 @@ The download runs in the helper, so you can leave the page or close the tab once
 
 On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). It downloads with your default options; a notice in the bottom-left corner confirms it and progress is in the popup.
 
-### Playlists and channels
+### Playlists
 
-A **Download playlist** or **Download channel** button in the page header opens the panel in list mode.
+A **Download playlist** button in the page header opens the panel in list mode.
 
 - Choose all items or a range such as `1-10,15`.
 - Quality is a maximum; items that don't reach it download at their best.
-- A channel downloads the tab you are on when that is Videos, Shorts or Live, and its Videos tab otherwise.
-- The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger channel queues the first 1000 and says where the rest start. Both limits are in Options.
+- The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger playlist queues the first 1000 and says where the rest start. Both limits are in Options.
 
 ### Clips
 
 On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:05` or plain seconds. An empty start means the beginning and an empty end the end of the video. **Now** next to each field takes the player's current time.
+
+- The times stay filled in when the panel closes, so you can press **Now** for the start, click the video to keep watching, then reopen the panel and press **Now** for the end. They are cleared once the clip is queued or you move to another video.
 
 - Only that part is downloaded, cut on the exact second (ffmpeg re-encodes the cut).
 - It is saved as `Title (1m30s-4m05s).mp4` or `.mp3`, so a clip never replaces the whole video or another clip.
@@ -94,13 +95,14 @@ The queue lives in memory only, so it is empty after the helper restarts.
 
 ### Notifications
 
-One per finished or failed single video, and one summary per playlist or channel when its last item finishes. Clicking a notification shows the (first) downloaded file in its folder.
+One per finished or failed single video, and one summary per playlist when its last item finishes. Clicking a notification shows the (first) downloaded file in its folder.
 
 ### Saved files
 
-- **Where**: your Downloads folder. Playlist and channel items go into `Downloads\<playlist title>\` or `Downloads\<channel name>\`.
+- **Where**: your Downloads folder. Playlist items go into `Downloads\<playlist title>\`.
 - **Names**: `Title.ext`. An existing file is never replaced: if the name is taken the download is saved as `Title (2).ext`, `Title (3).ext` and so on.
-- **While downloading**, files carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up. The id is dropped once it finishes. A file of the old `Title [id].ext` form already in the folder counts as downloaded and keeps its name.
+- **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. The folder is removed once it is empty.
+- **Names while downloading**: files carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up. The id is dropped once it finishes. A file of the old `Title [id].ext` form already in the folder counts as downloaded and keeps its name.
 - **Tags**: every file gets the title, channel (as artist), upload date, description and video URL. Video files also get a stream summary such as `1920x1080, 30 fps, avc1.640028` in the comment tag, which Explorer shows under Properties > Details.
 
 ## Options
@@ -114,8 +116,8 @@ Open them from the popup's gear button or `about:addons`.
 | Parallel downloads | 2 | 1 to 5 |
 | Download speed-up | 4 | Fragments fetched at once per download, 1 to 8 |
 | Use Firefox cookies | Off | Passes `--cookies-from-browser firefox` to yt-dlp |
-| Videos listed in the panel | 200 | 50 to 5000. A big channel lists about 40 videos a second, so more makes the panel slower to open |
-| Most videos per download | 1000 | 1 to 2000 for one playlist or channel download |
+| Videos listed in the panel | 200 | 50 to 5000. A big playlist lists about 40 videos a second, so more makes the panel slower to open |
+| Most videos per download | 1000 | 1 to 2000 for one playlist download |
 | Finished downloads kept | 500 | 50 to 2000. Past it the oldest successful downloads leave the popup; failed ones stay until cleared |
 | Notifications | On | |
 | Auto-update yt-dlp | On | Checks GitHub at most once a day and only updates while nothing is downloading |
@@ -211,8 +213,8 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | Method and path | Body or query | Response |
 |---|---|---|
 | `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error}}`, plus `proof` when a nonce is sent |
-| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries}`. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist or channel. Lists stop at `list_limit` entries, with `entry_count` null past it |
-| `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist or channel, 422 needs ffmpeg, 503 during setup |
+| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries}`. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
+| `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
 | `GET /jobs` | | `{jobs: [Job]}` |
 | `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing |
 | `DELETE /jobs` | `?finished=true`, with `&failed=true` to also clear downloads with a failed or cancelled video | `{removed}` (files are kept) |

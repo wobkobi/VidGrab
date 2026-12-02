@@ -1,4 +1,4 @@
-// Floating download-options panel shared by the watch, Shorts, playlist and channel buttons.
+// Floating download-options panel shared by the watch, Shorts and playlist buttons.
 var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 (function () {
@@ -28,6 +28,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const CODEC_ALIASES = { avc1: "h264", avc: "h264", h264: "h264", vp09: "vp9", vp9: "vp9", av01: "av1", av1: "av1" };
 
   let state = null;
+  // Clip fields of the last closed panel, so clicking the video to play it (which closes the
+  // panel) and reopening keeps a start set with "Now". Only restored for the same URL.
+  let clipMemory = null;
   let idCounter = 0;
   let resizeObserver = null;
   let trackFrame = 0;
@@ -74,7 +77,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
   /**
    * Build the panel DOM once per open.
-   * @param {"video"|"list"} mode - Single video or playlist/channel.
+   * @param {"video"|"list"} mode - Single video or playlist.
    * @param {string} heading - Initial heading.
    * @returns {object} Element references.
    */
@@ -493,17 +496,6 @@ ${detail}`);
   }
 
   /**
-   * Title to show for the open panel. A channel tab listing is titled "Name - Videos" (or
-   * Shorts, Live); drop the suffix as the helper does for the folder and popup card.
-   * @param {string} title - Title from /info.
-   * @returns {string} The title to show.
-   */
-  function listTitle(title) {
-    if (state.mode !== "list") return title;
-    return title.replace(/[\s\u00a0]+-[\s\u00a0]+(Videos|Shorts|Live)$/, "") || title;
-  }
-
-  /**
    * Fetch /info and backend health for the open panel, ignoring results from an older open.
    */
   async function loadInfo() {
@@ -525,7 +517,7 @@ ${detail}`);
 
     if (infoRes.ok) {
       state.info = infoRes.data;
-      if (infoRes.data && infoRes.data.title) state.ui.title.textContent = listTitle(infoRes.data.title);
+      if (infoRes.data && infoRes.data.title) state.ui.title.textContent = infoRes.data.title;
       setStatus("");
     } else if (infoRes.code === HELPER_MISSING) {
       setStatus(content.helperMissingText(infoRes), "error");
@@ -881,6 +873,14 @@ ${detail}`);
   function close(opts = {}) {
     if (!state) return;
     const { ui, anchor, onClose } = state;
+    clipMemory = null;
+    // A busy panel may already have queued its clip (the reply can arrive after the close), so
+    // only an idle panel keeps it
+    if (ui.clipSection && !state.busy) {
+      const start = ui.clipStart.value.trim();
+      const end = ui.clipEnd.value.trim();
+      if (start || end) clipMemory = { url: state.url, start, end };
+    }
     const hadFocus = opts.restoreFocus !== false && ui.root.contains(document.activeElement);
     state = null;
     ui.root.remove();
@@ -901,7 +901,7 @@ ${detail}`);
    * @param {object} opts - Panel options.
    * @param {HTMLElement} opts.anchor - Button that toggles the panel; gets aria-expanded.
    * @param {string} opts.url - Canonical URL to download.
-   * @param {"video"|"list"} [opts.mode] - Single video or playlist/channel list.
+   * @param {"video"|"list"} [opts.mode] - Single video or playlist list.
    * @param {string} [opts.heading] - Heading shown until /info supplies the title.
    * @param {() => void} [opts.onClose] - Called after the panel closes.
    */
@@ -938,6 +938,10 @@ ${detail}`);
       sizeTouched: false,
     };
     if (state.sizeChoice === MAX_SIZE_CUSTOM) ui.sizeInput.value = String(content.settings.defaults.max_size_mb);
+    if (ui.clipSection && clipMemory && clipMemory.url === opts.url) {
+      ui.clipStart.value = clipMemory.start;
+      ui.clipEnd.value = clipMemory.end;
+    }
 
     bindEvents();
     setStatus("");
@@ -970,7 +974,10 @@ ${detail}`);
     loadInfo();
   }
 
-  content.on("navigate", () => close());
+  content.on("navigate", () => {
+    close();
+    clipMemory = null;
+  });
 
   content.panel = {
     open,

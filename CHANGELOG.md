@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.11.0] - 2026-12-03
+
+### Added
+
+- **Clips:** Start and End stay filled in when the panel closes, so pressing Now for the start,
+  clicking the video to keep watching and reopening the panel keeps the start for pressing Now
+  on the end. They clear once the clip is queued or on another video.
+
+### Changed
+
+- **Downloads:** Separate video and audio streams, fragments, resume state and merge files go in
+  a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear
+  beside your downloads. The folder is removed once empty.
+
+### Removed
+
+- **Channels:** Channel downloads. Channel pages no longer show a Download button and the helper
+  rejects channel URLs. Playlists work as before.
+
 ## [2.10.0] - 2026-11-24
 
 ### Added
