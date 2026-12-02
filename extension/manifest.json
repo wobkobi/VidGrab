@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "VidGrab for YouTube",
-  "version": "2.10.0",
-  "description": "Download YouTube videos, Shorts, playlists and channels as video or MP3 through a local yt-dlp backend.",
+  "version": "2.11.0",
+  "description": "Download YouTube videos, Shorts and playlists as video or MP3 through a local yt-dlp backend.",
   "browser_specific_settings": {
     "gecko": {
       "id": "yt-dl-firefox@local",

@@ -316,9 +316,23 @@ func summaryArgs() []string {
 	return []string{"--parse-metadata", "before_dl:" + VideoSummaryTemplate + ":(?P<meta_comment>.+)"}
 }
 
+// PartsDirName is the folder inside each output folder that holds yt-dlp's intermediates
+// (.part streams, per-fragment pieces, .ytdl resume state, merge temps), so only finished
+// files appear beside the user's downloads.
+const PartsDirName = ".vidgrab-parts"
+
+// PartsDir returns the intermediates folder for outDir.
+func PartsDir(outDir string) string {
+	return filepath.Join(outDir, PartsDirName)
+}
+
 // downloadPrefix returns the flags every download shares, up to and including the output
-// template inside outDir.
+// template. Finished files land in outDir and intermediates in PartsDir(outDir), which sits
+// on the same drive so the final move is a rename. The template stays relative: yt-dlp joins
+// home, temp and the template, so an absolute -o would silently drop the temp folder.
 func downloadPrefix(outDir, template string, cookies bool, fragments int, tools Tools) []string {
+	// A "%" in a folder would otherwise start a template field
+	escape := func(path string) string { return strings.ReplaceAll(path, "%", "%%") }
 	args := append([]string{tools.YtDlp}, CommonFlags(cookies, tools)...)
 	return append(args,
 		"--no-playlist",
@@ -335,8 +349,9 @@ func downloadPrefix(outDir, template string, cookies bool, fragments int, tools 
 		// The channel name, else the uploader; "|" makes a video with neither print nothing, not "NA"
 		"--print", "before_dl:"+ChannelPrefix+"%(channel,uploader|)s",
 		"--print", "after_move:"+FilePrefix+"%(filepath)s",
-		// A "%" in the folder would otherwise start a template field
-		"-o", filepath.Join(strings.ReplaceAll(outDir, "%", "%%"), template),
+		"-P", "home:"+escape(outDir),
+		"-P", "temp:"+escape(PartsDir(outDir)),
+		"-o", template,
 	)
 }
 

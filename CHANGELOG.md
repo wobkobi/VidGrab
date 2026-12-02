@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.11.0] - 2026-12-03
+
+### Added
+
+- **Panel:** Choices are kept per video or playlist when the panel closes: Video or Audio,
+  quality, codec, container, max size, audio format, clip times and range. Pressing Now for a
+  clip start, clicking the video to keep watching and reopening the panel keeps the start for
+  pressing Now on the end. Each tab remembers the last 20; queuing resets that video to the
+  defaults.
+- **Options:** A Playlists section sets how many videos the panel lists (200 by default, up to
+  5000), the most one download queues (1000, up to 2000) and how many finished downloads the
+  popup keeps (500, up to 2000).
+
+### Changed
+
+- **Downloads:** Separate video and audio streams, fragments, resume state and merge files go in
+  a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear
+  beside your downloads. The folder is removed once empty.
+
+### Removed
+
+- **Channels:** Channel downloads. Channel pages no longer show a Download button and the helper
+  rejects channel URLs. Playlists work as before.
+
 ## [2.10.0] - 2026-11-24
 
 ### Added

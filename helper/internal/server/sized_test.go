@@ -99,6 +99,16 @@ func argAfter(argv []string, flag string) string {
 	return argv[i+1]
 }
 
+// outputPath is where yt-dlp would write: the -P home: folder joined with the -o template.
+func outputPath(argv []string) string {
+	for i := 0; i+1 < len(argv); i++ {
+		if home, ok := strings.CutPrefix(argv[i+1], "home:"); argv[i] == "-P" && ok {
+			return filepath.Join(home, argAfter(argv, "-o"))
+		}
+	}
+	return argAfter(argv, "-o")
+}
+
 func (f *sizedFakes) start(argv []string) *fakeProc {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,7 +131,7 @@ func (f *sizedFakes) start(argv []string) *fakeProc {
 		return newFakeProc(lines, 0, false)
 	}
 	// yt-dlp: resolve the -o template for the clip and write the file
-	template := argAfter(argv, "-o")
+	template := outputPath(argv)
 	path := strings.NewReplacer("%(title)s", "Clip", "%(id)s", "jNQXAC9IVRw", "%(ext)s", "mp4").Replace(template)
 	if err := os.WriteFile(path, make([]byte, f.downloadSize), 0o644); err != nil {
 		f.t.Error(err)

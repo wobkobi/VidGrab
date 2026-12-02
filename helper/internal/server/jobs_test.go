@@ -287,7 +287,7 @@ func TestRaisingConcurrencyStartsWaitingJobs(t *testing.T) {
 		create(t, q, watchURL(v), defaults())
 	}
 	waitFor(t, func() bool { return starter.count() == 1 })
-	q.ApplySettings(3, 8, true)
+	q.ApplySettings(core.Settings{Concurrency: 3, Fragments: 8, Cookies: true})
 	waitFor(t, func() bool { return starter.count() == 3 })
 	third := starter.proc(2)
 	if !slices.Contains(third.args, "--cookies-from-browser") {
@@ -528,6 +528,67 @@ func TestCancelRunningJobRemovesPartials(t *testing.T) {
 	}
 }
 
+func TestPartsFolderKeptOnPauseAndRemovedOnCancel(t *testing.T) {
+	dir := t.TempDir()
+	vid := videos[0]
+	parts := core.PartsDir(dir)
+	if err := os.MkdirAll(parts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"T [" + vid + "].f137.mp4.part", "T [" + vid + "].f137.mp4.ytdl"} {
+		if err := os.WriteFile(filepath.Join(parts, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	starter := newBlockingStarter()
+	q := makeQueue(t, dir, starter)
+	id := create(t, q, watchURL(vid), defaults())
+	waitFor(t, func() bool { return starter.count() == 1 })
+	if _, err := q.Pause(id); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	if !q.WaitIdle(3 * time.Second) {
+		t.Fatal("runner still alive")
+	}
+	if got := listDir(t, parts); len(got) != 2 {
+		t.Fatalf("pause dropped the pieces --continue needs: %v", got)
+	}
+	if _, err := q.Cancel(id); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if !q.WaitIdle(3 * time.Second) {
+		t.Fatal("runner still alive")
+	}
+	if got := listDir(t, dir); len(got) != 0 {
+		t.Fatalf("output folder after cancel %v, want empty", got)
+	}
+}
+
+func TestPartsFolderKeptWhileAnotherJobRuns(t *testing.T) {
+	dir := t.TempDir()
+	starter := newBlockingStarter()
+	q := makeQueue(t, dir, starter)
+	first := create(t, q, watchURL(videos[0]), defaults())
+	create(t, q, watchURL(videos[1]), defaults())
+	waitFor(t, func() bool { return starter.count() == 2 })
+
+	// The second job has not written a .part yet, so the folder is empty when the first fails
+	starter.procFor(t, watchURL(videos[0])).finish(1)
+	waitFor(t, func() bool { return status(t, q, first) == "error" })
+	if _, err := os.Stat(core.PartsDir(dir)); err != nil {
+		t.Fatalf("parts folder removed under a running job: %v", err)
+	}
+
+	starter.procFor(t, watchURL(videos[1])).finish(1)
+	if !q.WaitIdle(3 * time.Second) {
+		t.Fatal("runner still alive")
+	}
+	if _, err := os.Stat(core.PartsDir(dir)); !os.IsNotExist(err) {
+		t.Fatalf("empty parts folder left once idle: %v", err)
+	}
+}
+
 func listDir(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -736,7 +797,7 @@ func TestPruneFinishedKeepsNewestAndActive(t *testing.T) {
 	}
 	add("queued", StatusQueued, false)
 	add("exiting", StatusCancelled, true)
-	for i := 0; i < MaxFinishedJobs+3; i++ {
+	for i := 0; i < DefaultKeepFinished+3; i++ {
 		add(fmt.Sprintf("done-%d", i), StatusComplete, false)
 	}
 	q.pruneFinishedLocked()
@@ -748,7 +809,7 @@ func TestPruneFinishedKeepsNewestAndActive(t *testing.T) {
 			t.Errorf("%s should be pruned", gone)
 		}
 	}
-	for _, kept := range []string{"queued", "exiting", "done-3", fmt.Sprintf("done-%d", MaxFinishedJobs+2)} {
+	for _, kept := range []string{"queued", "exiting", "done-3", fmt.Sprintf("done-%d", DefaultKeepFinished+2)} {
 		if _, ok := q.jobs[kept]; !ok {
 			t.Errorf("%s should be kept", kept)
 		}
@@ -771,12 +832,12 @@ func TestPruneFinishedKeepsWholeGroups(t *testing.T) {
 	}
 	add("busy-0", "busy", StatusComplete)
 	add("busy-1", "busy", StatusQueued)
-	for i := 0; i < MaxGroupItems; i++ {
+	for i := 0; i < DefaultGroupLimit; i++ {
 		add(fmt.Sprintf("big-%d", i), "big", StatusCancelled)
 	}
 	add("mixed-0", "mixed", StatusComplete)
 	add("mixed-1", "mixed", StatusError)
-	for i := 0; i < MaxFinishedJobs; i++ {
+	for i := 0; i < DefaultKeepFinished; i++ {
 		add(fmt.Sprintf("one-%d", i), "", StatusComplete)
 	}
 	q.pruneFinishedLocked()
@@ -789,12 +850,12 @@ func TestPruneFinishedKeepsWholeGroups(t *testing.T) {
 			t.Errorf("%s should be pruned", gone)
 		}
 	}
-	for _, kept := range []string{"busy-0", "busy-1", "big-0", fmt.Sprintf("big-%d", MaxGroupItems-1), "mixed-0", "mixed-1", "one-0"} {
+	for _, kept := range []string{"busy-0", "busy-1", "big-0", fmt.Sprintf("big-%d", DefaultGroupLimit-1), "mixed-0", "mixed-1", "one-0"} {
 		if _, ok := q.jobs[kept]; !ok {
 			t.Errorf("%s should be kept", kept)
 		}
 	}
-	if want := 2 + MaxGroupItems + 2 + MaxFinishedJobs; len(q.jobs) != want {
+	if want := 2 + DefaultGroupLimit + 2 + DefaultKeepFinished; len(q.jobs) != want {
 		t.Errorf("%d jobs kept, want %d", len(q.jobs), want)
 	}
 
@@ -817,13 +878,13 @@ func TestPruneHardCapForgetsOldFailures(t *testing.T) {
 	}
 	// Six cancelled 1000-video groups, oldest first, plus one queued video: 6001 jobs
 	for g := 0; g < 6; g++ {
-		for i := 0; i < MaxGroupItems; i++ {
+		for i := 0; i < DefaultGroupLimit; i++ {
 			add(fmt.Sprintf("g%d-%d", g, i), fmt.Sprint("g", g), StatusCancelled)
 		}
 	}
 	add("waiting", "", StatusQueued)
 	q.pruneFinishedLocked()
-	if len(q.order) != len(q.jobs) || len(q.jobs) != 4*MaxGroupItems+1 {
+	if len(q.order) != len(q.jobs) || len(q.jobs) != 4*DefaultGroupLimit+1 {
 		t.Fatalf("order %d, jobs %d", len(q.order), len(q.jobs))
 	}
 	for _, gone := range []string{"g0-0", "g1-999"} {
@@ -908,7 +969,7 @@ func TestPlaylistExpansionWithRange(t *testing.T) {
 
 	q.SetConcurrency(1)
 	waitFor(t, func() bool { return starter.count() == 1 })
-	out := starter.proc(0).argAfter("-o")
+	out := outputPath(starter.proc(0).args)
 	if !strings.HasPrefix(out, filepath.Join(dir, "My_ _List__")) {
 		t.Fatalf("output template %q", out)
 	}
@@ -930,27 +991,6 @@ func TestSameVideoInSameFolderRunsOneAtATime(t *testing.T) {
 	waitFor(t, func() bool { return starter.count() == 3 })
 	if status(t, q, second) != "downloading" || last(starter.proc(2).args) != watchURL(videos[0]) {
 		t.Fatal("duplicate did not start after the first run exited")
-	}
-}
-
-func TestChannelFolderDropsTabSuffix(t *testing.T) {
-	dir := t.TempDir()
-	fetcher := func(string, []core.ItemRange) (map[string]any, error) {
-		return map[string]any{"title": "Jawed - Videos", "entries": []any{map[string]any{"id": videos[0], "title": "a"}}}, nil
-	}
-	starter := newBlockingStarter()
-	q := makeQueue(t, dir, starter, withConcurrency(1), func(c *QueueConfig) { c.FetchInfo = fetcher })
-	jobs, err := q.Create("https://www.youtube.com/@jawed", defaults(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if str(jobs[0].GroupTitle) != "Jawed" || str(jobs[0].Channel) != "Jawed" {
-		t.Fatalf("group title %q, channel %q", str(jobs[0].GroupTitle), str(jobs[0].Channel))
-	}
-	waitFor(t, func() bool { return starter.count() == 1 })
-	out := starter.proc(0).argAfter("-o")
-	if !strings.HasPrefix(out, filepath.Join(dir, "Jawed")) || strings.Contains(out, "Videos") {
-		t.Fatalf("output template %q", out)
 	}
 }
 
@@ -979,7 +1019,7 @@ func TestPlaylistEmptyRangeAndCap(t *testing.T) {
 		return map[string]any{"title": "t", "entries": []any{map[string]any{"id": videos[0], "title": "a"}}}, nil
 	}
 	q := makeQueue(t, dir, newBlockingStarter(), func(c *QueueConfig) { c.FetchInfo = few })
-	_, err := q.Create("https://www.youtube.com/@jawed", defaults(), []core.ItemRange{{Start: 5, End: 9}})
+	_, err := q.Create("https://www.youtube.com/playlist?list=PLtest", defaults(), []core.ItemRange{{Start: 5, End: 9}})
 	var jobErr *JobError
 	if !errors.As(err, &jobErr) || jobErr.Status != 400 || jobErr.Message != "No videos in that range" {
 		t.Fatalf("got %v", err)
@@ -993,8 +1033,8 @@ func TestPlaylistEmptyRangeAndCap(t *testing.T) {
 		return map[string]any{"title": "t", "entries": entries}, nil
 	}
 	q = makeQueue(t, dir, newBlockingStarter(), func(c *QueueConfig) { c.FetchInfo = many })
-	jobs, next, err := q.CreateCapped("https://www.youtube.com/@jawed", defaults(), nil)
-	if err != nil || next != MaxGroupItems+1 || len(jobs) != MaxGroupItems || str(jobs[MaxGroupItems-1].Title) != "999" {
+	jobs, next, err := q.CreateCapped("https://www.youtube.com/playlist?list=PLtest", defaults(), nil)
+	if err != nil || next != DefaultGroupLimit+1 || len(jobs) != DefaultGroupLimit || str(jobs[DefaultGroupLimit-1].Title) != "999" {
 		t.Fatalf("got %d jobs, next %d, %v", len(jobs), next, err)
 	}
 }
@@ -1009,7 +1049,7 @@ func limitedListing(total int, items []core.ItemRange) map[string]any {
 			positions = append(positions, json.Number(fmt.Sprint(pos)))
 		}
 	}
-	return map[string]any{"title": "Linus Tech Tips - Videos", "entries": entries, "requested_entries": positions}
+	return map[string]any{"title": "Linus Tech Tips", "entries": entries, "requested_entries": positions}
 }
 
 func TestPlaylistListsOnlyTheItemsInRange(t *testing.T) {
@@ -1019,9 +1059,9 @@ func TestPlaylistListsOnlyTheItemsInRange(t *testing.T) {
 		return limitedListing(5000, items), nil
 	}
 	q := makeQueue(t, t.TempDir(), newBlockingStarter(), withConcurrency(0), func(c *QueueConfig) { c.FetchInfo = fetcher })
-	channel := "https://www.youtube.com/@LinusTechTips"
+	list := "https://www.youtube.com/playlist?list=PLtest"
 	ranges := []core.ItemRange{{Start: 1, End: 4}, {Start: 4990, End: 6000}}
-	jobs, err := q.Create(channel, defaults(), ranges)
+	jobs, err := q.Create(list, defaults(), ranges)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1045,8 +1085,8 @@ func TestPlaylistListsOnlyTheItemsInRange(t *testing.T) {
 	// first 1000
 	asked = nil
 	for _, r := range [][]core.ItemRange{nil, {{Start: 1, End: 100000}}} {
-		capJobs, next, err := q.CreateCapped(channel, defaults(), r)
-		if err != nil || next != 1001 || len(capJobs) != MaxGroupItems || str(capJobs[0].Title) != "1" || str(capJobs[MaxGroupItems-1].Title) != "1000" {
+		capJobs, next, err := q.CreateCapped(list, defaults(), r)
+		if err != nil || next != 1001 || len(capJobs) != DefaultGroupLimit || str(capJobs[0].Title) != "1" || str(capJobs[DefaultGroupLimit-1].Title) != "1000" {
 			t.Fatalf("ranges %v: %d jobs, next %d, %v", r, len(capJobs), next, err)
 		}
 	}
@@ -1055,17 +1095,17 @@ func TestPlaylistListsOnlyTheItemsInRange(t *testing.T) {
 	}
 
 	// A selection starting part-way names the real next position, not 1001
-	capJobs, next, err := q.CreateCapped(channel, defaults(), []core.ItemRange{{Start: 500, End: 2000}})
-	if err != nil || next != 1500 || len(capJobs) != MaxGroupItems || str(capJobs[MaxGroupItems-1].Title) != "1499" {
+	capJobs, next, err := q.CreateCapped(list, defaults(), []core.ItemRange{{Start: 500, End: 2000}})
+	if err != nil || next != 1500 || len(capJobs) != DefaultGroupLimit || str(capJobs[DefaultGroupLimit-1].Title) != "1499" {
 		t.Fatalf("500-2000: %d jobs, next %d, %v", len(capJobs), next, err)
 	}
 
 	var jobErr *JobError
-	_, err = q.Create(channel, defaults(), []core.ItemRange{{Start: 6000, End: 6010}})
+	_, err = q.Create(list, defaults(), []core.ItemRange{{Start: 6000, End: 6010}})
 	if !errors.As(err, &jobErr) || jobErr.Message != "No videos in that range" {
 		t.Fatalf("past the end: %v", err)
 	}
-	if len(q.List()) != len(want)+3*MaxGroupItems {
+	if len(q.List()) != len(want)+3*DefaultGroupLimit {
 		t.Fatalf("%d jobs queued", len(q.List()))
 	}
 }
@@ -1078,7 +1118,7 @@ func TestPlaylistRejectsMismatchedPositions(t *testing.T) {
 			return raw, nil
 		}
 		q := makeQueue(t, t.TempDir(), newBlockingStarter(), func(c *QueueConfig) { c.FetchInfo = fetcher })
-		_, err := q.Create("https://www.youtube.com/@jawed", defaults(), []core.ItemRange{{Start: 1, End: 2}})
+		_, err := q.Create("https://www.youtube.com/playlist?list=PLtest", defaults(), []core.ItemRange{{Start: 1, End: 2}})
 		var ytErr *core.YtDlpError
 		if !errors.As(err, &ytErr) || len(q.List()) != 0 {
 			t.Errorf("positions %v: %v", positions, err)
@@ -1088,7 +1128,7 @@ func TestPlaylistRejectsMismatchedPositions(t *testing.T) {
 
 func TestPlaylistWithoutFetcherFails(t *testing.T) {
 	q := makeQueue(t, t.TempDir(), newBlockingStarter())
-	_, err := q.Create("https://www.youtube.com/@jawed", defaults(), nil)
+	_, err := q.Create("https://www.youtube.com/playlist?list=PLtest", defaults(), nil)
 	var jobErr *JobError
 	if !errors.As(err, &jobErr) || jobErr.Status != 500 {
 		t.Fatalf("got %v", err)

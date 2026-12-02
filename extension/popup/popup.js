@@ -267,7 +267,7 @@ function updateRow(row, job) {
 /**
  * Get or create the DOM block for a group (or a single ungrouped job).
  * @param {string} key - Block key.
- * @param {boolean} grouped - True for playlist/channel groups.
+ * @param {boolean} grouped - True for playlist groups.
  * @returns {object} Block record.
  */
 function getBlock(key, grouped) {
@@ -303,7 +303,7 @@ function getBlock(key, grouped) {
 }
 
 /**
- * Folder icon for playlist and channel groups, whose videos share a folder on disk.
+ * Folder icon for playlist groups, whose videos share a folder on disk.
  * @returns {SVGSVGElement} The icon.
  */
 function folderIcon() {
@@ -340,7 +340,7 @@ function setCollapsed(block, collapsed) {
  */
 async function runGroupAction(jobs, action, button) {
   button.disabled = true;
-  // A channel can hold 1000 jobs. All at once, the requests queue behind Firefox's few
+  // A playlist can hold 2000 jobs. All at once, the requests queue behind Firefox's few
   // connections per host and the later ones time out, so they go GROUP_ACTION_BATCH at a time.
   // Running jobs are cancelled last: cancelling one frees a slot, which would start a queued
   // job only for its own cancel to kill it moments later.
@@ -358,7 +358,6 @@ async function runGroupAction(jobs, action, button) {
 
 /**
  * Update a group's header: title, summary line, overall progress and the group-wide actions.
- * Rows of a channel download skip the channel line, since it repeats the group title.
  * @param {object} block - Group block from {@link getBlock}.
  * @param {{title: string, jobs: Array<object>}} entry - Group from {@link groupJobs}.
  */
@@ -371,20 +370,17 @@ function updateGroup(block, entry) {
   const failed = jobs.filter((job) => job.status === "error" || job.status === "cancelled");
   const active = jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status));
   const running = jobs.some((job) => job.status === "downloading" || job.status === "processing");
-  // A channel listing gives every row the channel's own name, which is also the group title
-  const isChannel = jobs.every((job) => typeof job.channel === "string" && job.channel.trim() === entry.title);
   const tags = new Set(jobs.map((job) => formatTag(job.options)));
 
   block.title.textContent = entry.title;
   block.title.title = entry.title;
-  const parts = [isChannel ? "Channel" : "Playlist"];
+  const parts = ["Playlist"];
   if (tags.size === 1) parts.push([...tags][0]);
   parts.push(`${done.length} of ${jobs.length} done`);
   if (errored) parts.push(`${errored} failed`);
   if (cancelled) parts.push(`${cancelled} cancelled`);
   block.sub.textContent = parts.join(" · ");
   block.el.classList.toggle("same-tag", tags.size === 1);
-  block.el.classList.toggle("same-channel", isChannel);
 
   // Done items count as full and failed or cancelled ones as empty, so a finished card with
   // failures shows how much of the list actually arrived (2 of 3 > two-thirds)

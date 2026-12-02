@@ -1,4 +1,4 @@
-// "Download playlist" / "Download channel" header button. Loaded last, so it also starts the runtime.
+// "Download playlist" header button. Loaded last, so it also starts the runtime.
 var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 (function () {
@@ -19,26 +19,16 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     `${PAGE} yt-page-header-renderer`,
     `${PAGE} ytd-playlist-header-renderer`,
   ];
-  const CHANNEL_TARGETS = [
-    `${PAGE} #page-header yt-flexible-actions-view-model`,
-    `${PAGE} yt-page-header-renderer yt-flexible-actions-view-model`,
-    `${PAGE} ytd-c4-tabbed-header-renderer #buttons`,
-    `${PAGE} #channel-header #buttons`,
-    `${PAGE} #page-header`,
-    `${PAGE} yt-page-header-renderer`,
-    `${PAGE} ytd-c4-tabbed-header-renderer`,
-  ];
 
   let ctrl = null;
 
   /**
-   * Build the header button for a list page. The button sits in a wrapper so it can take the
+   * Build the header button for a playlist page. The button sits in a wrapper so it can take the
    * same slot class as YouTube's own actions (Play all, Subscribe) and line up with them.
-   * @param {"playlist"|"channel"} type - Page type.
-   * @returns {{root: HTMLElement, button: HTMLElement, type: string, url: string|null, fitted: boolean, row: Element|null, host: Element|null, below: boolean|null, naturalWidth: number, layout: string}} Controller.
+   * @returns {{root: HTMLElement, button: HTMLElement, url: string|null, fitted: boolean, row: Element|null, host: Element|null, below: boolean|null, naturalWidth: number, layout: string}} Controller.
    */
-  function createListButton(type) {
-    const label = type === "playlist" ? "Download playlist" : "Download channel";
+  function createListButton() {
+    const label = "Download playlist";
     const button = content.el(
       "button",
       {
@@ -51,7 +41,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       [content.downloadIcon(), content.el("span", { className: "yt-dl-label-text", text: label })],
     );
     const root = content.el("div", { className: "yt-dl-list-box", "data-yt-dl-owner": "list" }, [button]);
-    const result = { root, button, type, url: null, fitted: false, row: null, host: null, below: null, naturalWidth: 0, layout: "" };
+    const result = { root, button, url: null, fitted: false, row: null, host: null, below: null, naturalWidth: 0, layout: "" };
     button.addEventListener("click", () => {
       if (!result.url) return;
       content.panel.open({ anchor: button, url: result.url, mode: "list", heading: label });
@@ -62,7 +52,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   /**
    * Find the element that lays YouTube's actions out side by side. The flexible actions view
    * model often wraps them in a single row div (`...ActionRow` / `...__action-row`, as on
-   * channel and playlist headers); the button belongs inside that row when it fits there.
+   * playlist headers); the button belongs inside that row when it fits there.
    * @param {Element} target - Container matched by the target selectors.
    * @returns {Element} The action row.
    */
@@ -110,8 +100,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
    * last tonal one (a secondary button like share, Join or Subscribed). Solid ones are never
    * copied: a filled Play all or Subscribe would turn the button into a second white pill.
    * With no tonal button the button keeps its own chip colours, whose text colour follows
-   * YouTube's theme. Links count as buttons: on your own channel, Customise channel and Manage
-   * videos are links styled as buttons. Retried on later syncs until a button has a real height.
+   * YouTube's theme. Retried on later syncs until a button has a real height.
    * @param {Element} row - Action row.
    */
   function fitToRow(row) {
@@ -181,8 +170,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     else delete box.dataset.ytDlSlot;
     if (below) box.dataset.ytDlWrapped = "true";
     else delete box.dataset.ytDlWrapped;
-    // A stacked row (narrow channel header) may have no gap of its own, which left the button
-    // touching a full-width Subscribe
+    // A stacked row may have no gap of its own, which left the button touching a full-width action
     const gapless = !(parseFloat(style.rowGap) > 0);
     box.style.marginTop = below && host === row && gapless ? "8px" : "";
     if (host === row) {
@@ -197,7 +185,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
   /**
    * Whether a row can give the button a line of its own inside it: one that wraps, stacks
-   * (column flex, as the channel header does when narrow) or isn't flex at all. Only a nowrap
+   * (column flex) or isn't flex at all. Only a nowrap
    * side-by-side row can't, and would squeeze its own buttons instead.
    * @param {CSSStyleDeclaration} style - The row's computed style.
    * @returns {boolean} True when the button can sit inside the row on its own line.
@@ -252,12 +240,11 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
    */
   function sync() {
     const page = content.page;
-    if (page.type !== "playlist" && page.type !== "channel") {
+    if (page.type !== "playlist") {
       teardown();
       return;
     }
-    if (ctrl && ctrl.type !== page.type) teardown();
-    if (!ctrl) ctrl = createListButton(page.type);
+    if (!ctrl) ctrl = createListButton();
     if (ctrl.url !== page.url && content.panel.isOpenFor(ctrl.button)) content.panel.close();
     ctrl.url = page.url;
 
@@ -265,7 +252,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       if (stray !== ctrl.root) stray.remove();
     }
 
-    const target = content.findFirst(page.type === "playlist" ? PLAYLIST_TARGETS : CHANNEL_TARGETS);
+    const target = content.findFirst(PLAYLIST_TARGETS);
     if (!target || !content.isVisible(target)) return;
     place(actionRow(target));
   }
@@ -285,8 +272,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   });
   content.on("navigate", sync);
   content.on("dom", () => {
-    const type = content.page.type;
-    if (type === "playlist" || type === "channel") sync();
+    if (content.page.type === "playlist") sync();
   });
 
   content.start();
