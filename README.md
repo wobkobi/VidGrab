@@ -31,7 +31,7 @@ Click **Download** next to Like for your default format, or the arrow beside it 
 - [Options](docs/options.md): every setting and its default.
 - [Troubleshooting](docs/troubleshooting.md): common errors and fixes.
 - [How it works](docs/how-it-works.md): how Max size picks the quality, performance, where yt-dlp and ffmpeg come from, and what the install changes.
-- [Helper API](docs/api.md) and [Development](docs/development.md): building, testing and releases.
+- [Helper API](docs/api.md): the local HTTP API the add-on drives the helper through.
 
 ## Privacy
 
