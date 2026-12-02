@@ -28,9 +28,12 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const CODEC_ALIASES = { avc1: "h264", avc: "h264", h264: "h264", vp09: "vp9", vp9: "vp9", av01: "av1", av1: "av1" };
 
   let state = null;
-  // Clip fields of the last closed panel, so clicking the video to play it (which closes the
-  // panel) and reopening keeps a start set with "Now". Only restored for the same URL.
-  let clipMemory = null;
+  // Most videos or lists whose panel choices are remembered for this tab
+  const MEMORY_LIMIT = 20;
+  // Panel choices by URL, so closing the panel (clicking the video to play it, say) and
+  // reopening it for the same video keeps them, including a clip start set with "Now". Map
+  // order is insertion order, so the first key is the oldest.
+  const memory = new Map();
   let idCounter = 0;
   let resizeObserver = null;
   let trackFrame = 0;
@@ -593,6 +596,7 @@ ${detail}`);
       message.items = format.parseRange(state.ui.rangeInput.value.trim());
     }
     const res = await content.send(message);
+    if (res.ok) memory.delete(message.url);
     if (!state || state.token !== token) return;
     if (!res.ok) {
       state.busy = false;
@@ -864,6 +868,49 @@ ${detail}`);
   }
 
   /**
+   * Store the open panel's choices under its URL: the options, the max size field, the clip
+   * times and a list's range. The oldest entry goes once there are more than
+   * {@link MEMORY_LIMIT}.
+   */
+  function remember() {
+    const { ui } = state;
+    memory.delete(state.url);
+    memory.set(state.url, {
+      // The raw choices, not currentOptions(), which swaps in MP4 while a max size is set
+      options: Object.fromEntries(OPTION_KEYS.map((key) => [key, state.options[key]])),
+      sizeChoice: state.sizeChoice,
+      sizeInput: ui.sizeInput.value,
+      clipStart: ui.clipSection ? ui.clipStart.value : "",
+      clipEnd: ui.clipSection ? ui.clipEnd.value : "",
+      range: state.mode === "list" && ui.rangeRadio.checked,
+      rangeInput: state.mode === "list" ? ui.rangeInput.value : "",
+    });
+    if (memory.size > MEMORY_LIMIT) memory.delete(memory.keys().next().value);
+  }
+
+  /**
+   * Put back the choices {@link remember} stored for the freshly opened panel's URL, before
+   * its first render. render() still drops anything ffmpeg or /info rule out.
+   */
+  function recall() {
+    const saved = memory.get(state.url);
+    if (!saved) return;
+    const { ui } = state;
+    Object.assign(state.options, saved.options);
+    state.sizeChoice = saved.sizeChoice;
+    ui.sizeInput.value = saved.sizeInput;
+    if (ui.clipSection) {
+      ui.clipStart.value = saved.clipStart;
+      ui.clipEnd.value = saved.clipEnd;
+    }
+    if (state.mode === "list") {
+      ui.rangeRadio.checked = saved.range;
+      ui.allRadio.checked = !saved.range;
+      ui.rangeInput.value = saved.rangeInput;
+    }
+  }
+
+  /**
    * Close the panel if open. Focus returns to the anchor when asked, or by default when it
    * was inside the panel; a pointer press elsewhere passes restoreFocus: false so the click
    * keeps its target. The focus never scrolls, since the panel follows the page scroll and
@@ -873,14 +920,9 @@ ${detail}`);
   function close(opts = {}) {
     if (!state) return;
     const { ui, anchor, onClose } = state;
-    clipMemory = null;
-    // A busy panel may already have queued its clip (the reply can arrive after the close), so
-    // only an idle panel keeps it
-    if (ui.clipSection && !state.busy) {
-      const start = ui.clipStart.value.trim();
-      const end = ui.clipEnd.value.trim();
-      if (start || end) clipMemory = { url: state.url, start, end };
-    }
+    // A busy panel may already have queued its download (the reply can arrive after the
+    // close), so only an idle panel is remembered
+    if (!state.busy) remember();
     const hadFocus = opts.restoreFocus !== false && ui.root.contains(document.activeElement);
     state = null;
     ui.root.remove();
@@ -938,10 +980,7 @@ ${detail}`);
       sizeTouched: false,
     };
     if (state.sizeChoice === MAX_SIZE_CUSTOM) ui.sizeInput.value = String(content.settings.defaults.max_size_mb);
-    if (ui.clipSection && clipMemory && clipMemory.url === opts.url) {
-      ui.clipStart.value = clipMemory.start;
-      ui.clipEnd.value = clipMemory.end;
-    }
+    recall();
 
     bindEvents();
     setStatus("");
@@ -974,10 +1013,7 @@ ${detail}`);
     loadInfo();
   }
 
-  content.on("navigate", () => {
-    close();
-    clipMemory = null;
-  });
+  content.on("navigate", () => close());
 
   content.panel = {
     open,

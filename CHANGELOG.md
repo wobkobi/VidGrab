@@ -9,9 +9,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **Clips:** Start and End stay filled in when the panel closes, so pressing Now for the start,
-  clicking the video to keep watching and reopening the panel keeps the start for pressing Now
-  on the end. They clear once the clip is queued or on another video.
+- **Panel:** Choices are kept per video or playlist when the panel closes: Video or Audio,
+  quality, codec, container, max size, audio format, clip times and range. Pressing Now for a
+  clip start, clicking the video to keep watching and reopening the panel keeps the start for
+  pressing Now on the end. Each tab remembers the last 20; queuing resets that video to the
+  defaults.
 
 ### Changed
 

@@ -42,6 +42,7 @@ A split button sits next to Like (on Shorts, in the action bar).
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
 - **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size and clip times. **Save as default** changes what the main button does.
+- **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
 The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
 
@@ -61,7 +62,7 @@ A **Download playlist** button in the page header opens the panel in list mode.
 
 On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:05` or plain seconds. An empty start means the beginning and an empty end the end of the video. **Now** next to each field takes the player's current time.
 
-- The times stay filled in when the panel closes, so you can press **Now** for the start, click the video to keep watching, then reopen the panel and press **Now** for the end. They are cleared once the clip is queued or you move to another video.
+- The times stay filled in when the panel closes, so you can press **Now** for the start, click the video to keep watching, then reopen the panel and press **Now** for the end.
 
 - Only that part is downloaded, cut on the exact second (ffmpeg re-encodes the cut).
 - It is saved as `Title (1m30s-4m05s).mp4` or `.mp3`, so a clip never replaces the whole video or another clip.
