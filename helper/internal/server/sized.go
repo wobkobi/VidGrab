@@ -447,19 +447,21 @@ func (q *JobQueue) encode(j *job, runID int, enc core.EncodeJob, duration float6
 }
 
 // removeWork deletes a size-limited job's working files (its download, any .part pieces of
-// it and a half-written encode). Only names carrying the job's own "[id].<tag>." are touched,
+// it in the output or parts folder and a half-written encode). Only names carrying the job's own "[id].<tag>." are touched,
 // so other jobs for the same video are safe. keep, when set, is a path left in place.
 func (q *JobQueue) removeWork(j *job, keep string) {
 	marker := "[" + j.videoID + "]." + workTag(j) + "."
-	entries, err := os.ReadDir(j.outDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		path := filepath.Join(j.outDir, name)
-		if strings.Contains(name, marker) && partialRe.MatchString(name) && path != keep {
-			removeWithRetry(path)
+	for _, dir := range []string{core.PartsDir(j.outDir), j.outDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			path := filepath.Join(dir, name)
+			if strings.Contains(name, marker) && partialRe.MatchString(name) && path != keep {
+				removeWithRetry(path)
+			}
 		}
 	}
 }

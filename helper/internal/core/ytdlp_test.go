@@ -153,8 +153,11 @@ func TestProgressAndFileTemplates(t *testing.T) {
 		!slices.Contains(prints, "before_dl:YTDLP_CHANNEL %(channel,uploader|)s") {
 		t.Errorf("prints %v", prints)
 	}
-	if got := valueAfter(t, args, "-o"); got != filepath.Join(testOut, "%(title)s [%(id)s].%(ext)s") {
+	if got := valueAfter(t, args, "-o"); got != "%(title)s [%(id)s].%(ext)s" {
 		t.Errorf("-o %q", got)
+	}
+	if paths := pathsOf(args); paths["home"] != testOut || paths["temp"] != filepath.Join(testOut, PartsDirName) {
+		t.Errorf("-P %v", paths)
 	}
 	if !slices.Contains(args, "--progress") || !slices.Contains(args, "--no-quiet") {
 		t.Error("--progress/--no-quiet missing")
@@ -686,10 +689,26 @@ func TestDefaultRunner(t *testing.T) {
 func TestBuildArgsEscapesPercentInFolder(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "100% Hits")
 	args := BuildArgs(DefaultJobOptions(), testURL, out, false, 4, true, testTools)
-	want := filepath.Join(filepath.Dir(out), "100%% Hits", OutputTemplate)
-	if got := valueAfter(t, args, "-o"); got != want {
-		t.Fatalf("-o %q, want %q", got, want)
+	escaped := filepath.Join(filepath.Dir(out), "100%% Hits")
+	paths := pathsOf(args)
+	if paths["home"] != escaped || paths["temp"] != filepath.Join(escaped, PartsDirName) {
+		t.Fatalf("-P %v, want home %q", paths, escaped)
 	}
+	if got := valueAfter(t, args, "-o"); got != OutputTemplate {
+		t.Fatalf("-o %q, want %q", got, OutputTemplate)
+	}
+}
+
+// pathsOf collects the -P TYPE:PATH flags of args by type.
+func pathsOf(args []string) map[string]string {
+	paths := map[string]string{}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-P" {
+			kind, path, _ := strings.Cut(args[i+1], ":")
+			paths[kind] = path
+		}
+	}
+	return paths
 }
 
 func TestChildEnvForcesUTF8(t *testing.T) {
@@ -715,7 +734,7 @@ func TestSizedDownloadArgs(t *testing.T) {
 	source := BuildSourceArgs(DefaultJobOptions(), "https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", 480)
 	for _, args := range [][]string{fit, source} {
 		out := args[slices.Index(args, "-o")+1]
-		if out != filepath.Join("out", "%(title)s [%(id)s].1a2b3c4d.source.%(ext)s") {
+		if out != "%(title)s [%(id)s].1a2b3c4d.source.%(ext)s" || pathsOf(args)["home"] != "out" {
 			t.Errorf("output template %q", out)
 		}
 		if !slices.Contains(args, "after_move:YTDLP_CODECS %(vcodec)s %(acodec)s %(abr)s %(audio_channels)s") {
@@ -752,7 +771,7 @@ func TestClipArgs(t *testing.T) {
 	if !slices.Contains(args, "*90-270") || !slices.Contains(args, "--force-keyframes-at-cuts") {
 		t.Fatalf("clip flags missing: %v", args)
 	}
-	want := filepath.Join(testOut, "%(title)s (1m30s-4m30s) [%(id)s].%(ext)s")
+	want := "%(title)s (1m30s-4m30s) [%(id)s].%(ext)s"
 	if !slices.Contains(args, want) {
 		t.Fatalf("template %s missing: %v", want, args)
 	}
@@ -761,7 +780,7 @@ func TestClipArgs(t *testing.T) {
 		t.Fatalf("open end missing: %v", args)
 	}
 	source := BuildSourceArgs(opts, testURL, testOut, false, 4, testTools, "1a2b3c4d", 480)
-	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, filepath.Join(testOut, "%(title)s (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s")) {
+	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, "%(title)s (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s") {
 		t.Fatalf("sized clip args: %v", source)
 	}
 	if args := BuildArgs(DefaultJobOptions(), testURL, testOut, false, 4, true, testTools); slices.Contains(args, "--download-sections") {

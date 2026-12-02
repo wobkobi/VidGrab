@@ -6,7 +6,7 @@
   --muted: #6b6b73;
   --accent: #d92b2b;
   --accent-text: #ffffff;
-  /* In-progress colour for playlist and channel cards, where red would read as failed */
+  /* In-progress colour for playlist cards, where red would read as failed */
   --active: #2f6fdb;
   --ok: #1f9d55;
   --warn: #c27c0e;
@@ -176,7 +176,7 @@ body {
   text-align: center;
 }
 
-/* Playlist and channel downloads: a card with a folder header, overall progress and the
+/* Playlist downloads: a card with a folder header, overall progress and the
    videos indented underneath, so a list reads as one download into one folder. --state
    colours the edge, folder icon and overall bar together. */
 .group {
@@ -309,8 +309,7 @@ body {
 }
 
 /* The header already shows what every row would repeat */
-.group.same-tag .job .tag,
-.group.same-channel .job .job-channel {
+.group.same-tag .job .tag {
   display: none;
 }
 

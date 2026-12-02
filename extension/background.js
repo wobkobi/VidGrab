@@ -312,7 +312,7 @@ function notifyJob(job) {
 }
 
 /**
- * Raise one summary notification for a playlist or channel group that has just finished.
+ * Raise one summary notification for a playlist group that has just finished.
  * @param {{id: string, title: string, jobs: Array<object>}} group - The group and all its jobs.
  */
 function notifyGroup(group) {
@@ -333,7 +333,7 @@ function notifyGroup(group) {
 /**
  * Notify on transitions into complete or error since the previous poll, including jobs
  * that appeared and finished between two polls. Single videos notify per job; a playlist
- * or channel group notifies once, when its last active item finishes, so a long list does
+ * group notifies once, when its last active item finishes, so a long list does
  * not flood the notification centre.
  * @param {Array<object>} jobs - Jobs from the current poll.
  */
