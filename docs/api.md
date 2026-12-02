@@ -1,0 +1,49 @@
+# Helper API
+
+The HTTP API the add-on uses to drive the helper.
+
+The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 32767) the first time it runs and saved in `data\port`. The native messaging host tells the add-on the port along with the key, and picks a new port if another program has taken it.
+
+## Request rules
+
+- Every request must send `X-YTDL-Client: 1`, and any `Origin` header must start with `moz-extension://` (403 otherwise).
+- Every request except `GET /health` must also send `X-YTDL-Token` with the per-install key in `data\token` (401 otherwise). The native messaging host hands that key to the add-on, so other add-ons and local programs cannot drive the helper.
+- `GET /health?nonce=<hex>` adds `proof`, the hex HMAC-SHA256 of the nonce under the key. The add-on and the native host check it before trusting whatever answers on the port.
+- Errors are JSON `{"error": "...", "detail": "..."}`.
+
+## Endpoints
+
+| Method and path | Body or query | Response |
+|---|---|---|
+| `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error}}`, plus `proof` when a nonce is sent |
+| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries}`. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
+| `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
+| `GET /jobs` | | `{jobs: [Job]}` |
+| `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing |
+| `DELETE /jobs` | `?finished=true`, with `&failed=true` to also clear downloads with a failed or cancelled video | `{removed}` (files are kept) |
+| `PUT /settings` | `{concurrency?: 1-5, fragments?: 1-8, cookies?, auto_update?, list_limit?: 50-5000, group_limit?: 1-2000, keep_finished?: 50-2000}` | Settings object |
+| `POST /update` | | `{updated, version}`. 409 while downloads are active |
+| `POST /shutdown` | | `{status: "stopping"}`, then cancels running jobs and exits. Used by install and uninstall |
+
+## Option values
+
+| Option | Values |
+|---|---|
+| `kind` | `video` or `audio` |
+| `quality` | `best`, `2160`, `1440`, `1080`, `720`, `480` or `360` |
+| `codec` | `any`, `h264`, `vp9` or `av1`. With `max_size_mb`, `av1` converts to AV1 and every other value to H.264 |
+| `container` | `mp4` or `mkv` |
+| `audio_format` | `mp3` or `m4a` |
+| `audio_bitrate` | `320`, `192` or `128` |
+| `max_size_mb` | `0` (off, the default) or 1 to 4000. Video only; forces MP4 and needs ffmpeg (422 without it) |
+| `clip_start`, `clip_end` | Whole seconds, 0 to 360000, both 0 by default. `clip_end` 0 means the end of the video, otherwise it must be after `clip_start`. Needs ffmpeg; single videos only |
+| `items` | A 1-based range like `1-10,15` |
+
+`tools.state` is `installing`, `ready` or `error`.
+
+## Job
+
+`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at}`.
+
+- `status` is `queued`, `downloading`, `processing`, `paused`, `complete`, `error` or `cancelled`.
+- `stage` is `""` except while a size-limited video is re-encoded, when it is `converting`. The status then stays `processing`, `percent` runs 0-100 for the conversion, `speed` reads like `2.4x` and `eta` is set when known.
