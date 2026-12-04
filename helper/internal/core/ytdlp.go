@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -43,14 +44,59 @@ const formatFields = "format_id,format_note,ext,vcodec,acodec,width,height,fps,d
 
 // OutputTemplate names downloaded files "Title [id].ext". The id keeps two videos with one
 // title apart while yt-dlp works (and lets cleanup find a job's partial files by "[id]"); the
-// queue moves the finished file to "Title.ext" afterwards (see StripID).
+// queue moves the finished file to "Title.ext" afterwards (see StripID). Downloads cut the
+// title to fit the path (see titleField).
 const OutputTemplate = "%(title)s [%(id)s].%(ext)s"
 
-// outputTemplate returns OutputTemplate with a clip's label after the title, "Title
-// (1m30s-4m05s) [id].ext", so a clip never collides with (or is skipped as "already
-// downloaded" because of) the whole video or another clip of it.
-func outputTemplate(opts JobOptions) string {
-	return "%(title)s" + opts.ClipLabel() + " [%(id)s].%(ext)s"
+// Path budget for titleField.
+const (
+	// maxPath is Windows' MAX_PATH less its terminating NUL: the longest path yt-dlp can open
+	// without the long-path opt-in, counted in UTF-16 units.
+	maxPath = 259
+	// idReserve is " [id]" for an id of up to 40 characters: YouTube's are 11, but other sites
+	// use longer ones, and the id is never cut because cleanup and renaming match on it.
+	idReserve = len(" [") + 40 + len("]")
+	// suffixReserve is room for what follows "[id]" in the deepest intermediate, such as
+	// ".1a2b3c4d.source.f399-12.webm.part-Frag1234" (a size-limited job's tag, a format id with
+	// its track number, the extension and a fragment number).
+	suffixReserve = 50
+	// maxTitleBytes keeps the whole name under NTFS's 255 characters per name, with a clip
+	// label, idReserve and suffixReserve after the title.
+	maxTitleBytes = 140
+	// minTitleBytes is kept even when the folder alone nearly fills the path, so every file
+	// still has a readable name (yt-dlp then reports the path as too long).
+	minTitleBytes = 20
+)
+
+// titleField returns the template field for the title, cut so the deepest file yt-dlp writes
+// for outDir stays under MAX_PATH: PartsDir(outDir), the title, label (a clip's), " [id]"
+// and suffixReserve.
+//
+// The cut is in UTF-8 bytes ("%(title).NB", which never splits a character), because every
+// UTF-16 unit Windows counts takes at least one UTF-8 byte, so N bytes never exceed N units.
+// Cutting the title rather than passing --trim-filenames keeps " [id]" whole: that option
+// trims the whole stem, so a long title would lose the marker cleanup and renaming rely on.
+func titleField(outDir, label string) string {
+	used := utf16Len(PartsDir(outDir)) + len(`\`) + utf16Len(label) + idReserve + suffixReserve
+	limit := min(max(maxPath-used, minTitleBytes), maxTitleBytes)
+	return "%(title)." + strconv.Itoa(limit) + "B"
+}
+
+// utf16Len is the length of s in UTF-16 units, as Windows measures paths.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// outputTemplate returns OutputTemplate for outDir, with the title cut to fit (titleField)
+// and a clip's label after it, "Title (1m30s-4m05s) [id].ext", so a clip never collides with
+// (or is skipped as "already downloaded" because of) the whole video or another clip of it.
+func outputTemplate(opts JobOptions, outDir string) string {
+	label := opts.ClipLabel()
+	return titleField(outDir, label) + label + " [%(id)s].%(ext)s"
 }
 
 // clipArgs returns the flags that cut a clip, or nil for the whole video. yt-dlp then fetches
@@ -289,7 +335,7 @@ func CommonFlags(cookies bool, tools Tools) []string {
 // they replace the single best audio stream, each kept as its own track, after a video-only
 // stream; if those ids can't be fetched the selector falls back to the normal one.
 func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, ffmpeg bool, tools Tools, dubs ...string) []string {
-	args := downloadPrefix(outDir, outputTemplate(opts), cookies, fragments, tools)
+	args := downloadPrefix(outDir, outputTemplate(opts, outDir), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
 
 	if opts.Kind == "audio" {
@@ -416,13 +462,14 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 	return args
 }
 
-// WorkTemplate names the file a size-limited job downloads, "Title [id].<tag>.source.<ext>",
-// where tag is unique to the job and a clip's label goes after the title as in
-// outputTemplate. The ".source" marker keeps it apart from finished downloads until the job
-// has checked its size (and re-encoded it when needed), and the tag stops two jobs for one
-// video sharing it.
-func WorkTemplate(tag string, opts JobOptions) string {
-	return "%(title)s" + opts.ClipLabel() + " [%(id)s]." + tag + ".source.%(ext)s"
+// WorkTemplate names the file a size-limited job downloads into outDir,
+// "Title [id].<tag>.source.<ext>", where tag is unique to the job and the title is cut and a
+// clip's label goes after it as in outputTemplate. The ".source" marker keeps it apart from
+// finished downloads until the job has checked its size (and re-encoded it when needed), and
+// the tag stops two jobs for one video sharing it.
+func WorkTemplate(tag string, opts JobOptions, outDir string) string {
+	label := opts.ClipLabel()
+	return titleField(outDir, label) + label + " [%(id)s]." + tag + ".source.%(ext)s"
 }
 
 // codecsPrint reports the codecs of the file yt-dlp moved into place, so a size-limited job
@@ -436,7 +483,7 @@ func codecsPrint() []string {
 // under WorkTemplate. It is never used for a clip, whose size is unknown until it is cut.
 // ffmpeg is required (NeedsFfmpeg), so the file gets the same metadata as BuildArgs gives it.
 func BuildFitArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag, format string) []string {
-	args := downloadPrefix(outDir, WorkTemplate(tag, JobOptions{}), cookies, fragments, tools)
+	args := downloadPrefix(outDir, WorkTemplate(tag, JobOptions{}, outDir), cookies, fragments, tools)
 	args = append(args, "-f", format, "--merge-output-format", "mp4")
 	args = append(args, codecsPrint()...)
 	args = append(args, MetadataArgs(opts)...)
@@ -450,7 +497,7 @@ func BuildFitArgs(opts JobOptions, url, outDir string, cookies bool, fragments i
 // re-encode copies tags and chapters across and replaces the stream summary with its own
 // (ConvertedSummary); a source kept as it is keeps the one yt-dlp wrote.
 func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag string, height int) []string {
-	args := downloadPrefix(outDir, WorkTemplate(tag, opts), cookies, fragments, tools)
+	args := downloadPrefix(outDir, WorkTemplate(tag, opts, outDir), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
 	args = append(args,
 		"-f", "bv*+ba/b", "--merge-output-format", "mp4",

@@ -53,11 +53,14 @@ const (
 )
 
 // ToolsStatus is the observable state of the tool setup, reported under /health "tools".
+// After a failure Error is a short message saying what went wrong (core.SetupErrorMessage)
+// and Detail the raw error behind it.
 type ToolsStatus struct {
 	State   string  `json:"state"`
 	Step    string  `json:"step"`
 	Percent float64 `json:"percent"`
 	Error   string  `json:"error"`
+	Detail  string  `json:"detail,omitempty"`
 }
 
 // Tools makes sure yt-dlp and ffmpeg exist under Dir, downloading them when missing.
@@ -85,6 +88,10 @@ type Tools struct {
 	running   bool
 	ffmpegDir string
 	version   versionCache
+	// ytdlpOnly is set when setup failed after yt-dlp was in place (the ffmpeg step failed):
+	// Paths then serves yt-dlp alone, so downloads that need no ffmpeg still work while the
+	// status stays "error" and Start can retry the rest
+	ytdlpOnly bool
 }
 
 // versionCache remembers the yt-dlp version for one exact file, so --version (a slow
@@ -140,14 +147,22 @@ func (t *Tools) Status() ToolsStatus {
 }
 
 // Paths returns the yt-dlp binary and the folder holding ffmpeg and ffprobe ("" when they
-// come from PATH). ok is false until setup has finished.
+// come from PATH). ok is false until setup has finished, or until a failed setup left yt-dlp
+// in place without ffmpeg; FfmpegReady tells those two apart.
 func (t *Tools) Paths() (ytdlp string, ffmpegDir string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.ready {
+	if !t.ready && !t.ytdlpOnly {
 		return "", "", false
 	}
 	return t.YtdlpPath(), t.ffmpegDir, true
+}
+
+// FfmpegReady reports whether setup finished with ffmpeg in place.
+func (t *Tools) FfmpegReady() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ready
 }
 
 // YtdlpPath returns where the yt-dlp binary lives (whether or not it exists yet).
@@ -222,6 +237,7 @@ func (t *Tools) Ensure(ctx context.Context) error {
 // markReady records a finished setup; the caller holds t.mu.
 func (t *Tools) markReady(ffmpegDir string) {
 	t.ready = true
+	t.ytdlpOnly = false
 	t.ffmpegDir = ffmpegDir
 	t.status = ToolsStatus{State: ToolsReady, Step: "", Percent: 100}
 }
@@ -239,7 +255,10 @@ func (t *Tools) ensure(ctx context.Context) error {
 	t.running = false
 	if err != nil {
 		t.status.State = ToolsError
-		t.status.Error = err.Error()
+		t.status.Error = core.SetupErrorMessage(err.Error())
+		t.status.Detail = err.Error()
+		// yt-dlp is only downloaded when missing, so one there now means the ffmpeg step failed
+		t.ytdlpOnly = fileExists(t.YtdlpPath())
 		return err
 	}
 	t.markReady(p.ffmpegDir)
@@ -353,9 +372,14 @@ func (t *Tools) rememberVersion(binary, version string) {
 
 // Update downloads the latest yt-dlp release (checksum-verified) when its tag differs from
 // the installed version, and returns the version installed afterwards. The caller must make
-// sure yt-dlp is not running: Windows cannot replace a running executable.
+// sure yt-dlp is not running: Windows cannot replace a running executable. It returns
+// ErrSetupBusy while the first-run setup or a setup retry is downloading.
 func (t *Tools) Update(ctx context.Context) (string, error) {
-	t.opMu.Lock()
+	// Refuse rather than wait: a setup retry can spend minutes downloading ffmpeg, and the
+	// caller holds the download queue for as long as Update runs
+	if !t.opMu.TryLock() {
+		return "", ErrSetupBusy
+	}
 	defer t.opMu.Unlock()
 	if !fileExists(t.YtdlpPath()) {
 		return "", errors.New("yt-dlp is still being set up")

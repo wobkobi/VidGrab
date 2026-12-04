@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,7 +154,7 @@ func TestProgressAndFileTemplates(t *testing.T) {
 		!slices.Contains(prints, "before_dl:YTDLP_CHANNEL %(channel,uploader|)s") {
 		t.Errorf("prints %v", prints)
 	}
-	if got := valueAfter(t, args, "-o"); got != "%(title)s [%(id)s].%(ext)s" {
+	if got := valueAfter(t, args, "-o"); got != titleField(testOut, "")+" [%(id)s].%(ext)s" {
 		t.Errorf("-o %q", got)
 	}
 	if paths := pathsOf(args); paths["home"] != testOut || paths["temp"] != filepath.Join(testOut, PartsDirName) {
@@ -787,8 +788,48 @@ func TestBuildArgsEscapesPercentInFolder(t *testing.T) {
 	if paths["home"] != escaped || paths["temp"] != filepath.Join(escaped, PartsDirName) {
 		t.Fatalf("-P %v, want home %q", paths, escaped)
 	}
-	if got := valueAfter(t, args, "-o"); got != OutputTemplate {
-		t.Fatalf("-o %q, want %q", got, OutputTemplate)
+	if want := titleField(out, "") + " [%(id)s].%(ext)s"; valueAfter(t, args, "-o") != want {
+		t.Fatalf("-o %q, want %q", valueAfter(t, args, "-o"), want)
+	}
+}
+
+func TestTitleFieldFitsPath(t *testing.T) {
+	// The deepest intermediate: the parts folder, the cut title, " [id]" with the longest id
+	// reserved for and the longest suffix
+	id := strings.Repeat("i", 40)
+	deepest := func(outDir, label string, titleBytes int) (path, name int) {
+		file := strings.Repeat("a", titleBytes) + label + " [" + id + "].1a2b3c4d.source.f399-12.webm.part-Frag1234"
+		return utf16Len(filepath.Join(PartsDir(outDir), file)), utf16Len(file)
+	}
+	limitOf := func(field string) int {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(field, "%(title)."), "B"))
+		if err != nil {
+			t.Fatalf("field %q", field)
+		}
+		return n
+	}
+	downloads := `C:\Users\someone\Downloads`
+	group := filepath.Join(downloads, strings.Repeat("g", 70))
+	for _, c := range []struct{ outDir, label string }{
+		{downloads, ""},
+		{group, ""},
+		{group, " (1h02m05s-1h04m10s)"},
+	} {
+		limit := limitOf(titleField(c.outDir, c.label))
+		path, name := deepest(c.outDir, c.label, limit)
+		if path > maxPath || name > 255 {
+			t.Errorf("outDir %d chars, label %q: limit %d gives a %d-unit path, %d-unit name", len(c.outDir), c.label, limit, path, name)
+		}
+	}
+	if got := limitOf(titleField("out", "")); got != maxTitleBytes {
+		t.Errorf("short folder limit %d, want %d", got, maxTitleBytes)
+	}
+	if got := limitOf(titleField(strings.Repeat("d", 300), "")); got != minTitleBytes {
+		t.Errorf("overlong folder limit %d, want %d", got, minTitleBytes)
+	}
+	// A folder outside the BMP counts two units per character
+	if utf16Len("\U0001F600") != 2 {
+		t.Error("utf16Len miscounts a surrogate pair")
 	}
 }
 
@@ -827,7 +868,7 @@ func TestSizedDownloadArgs(t *testing.T) {
 	source := BuildSourceArgs(DefaultJobOptions(), "https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", 480)
 	for _, args := range [][]string{fit, source} {
 		out := args[slices.Index(args, "-o")+1]
-		if out != "%(title)s [%(id)s].1a2b3c4d.source.%(ext)s" || pathsOf(args)["home"] != "out" {
+		if out != titleField("out", "")+" [%(id)s].1a2b3c4d.source.%(ext)s" || pathsOf(args)["home"] != "out" {
 			t.Errorf("output template %q", out)
 		}
 		if !slices.Contains(args, "after_move:YTDLP_CODECS %(vcodec)s %(acodec)s %(abr)s %(audio_channels)s") {
@@ -864,7 +905,7 @@ func TestClipArgs(t *testing.T) {
 	if !slices.Contains(args, "*90-270") || !slices.Contains(args, "--force-keyframes-at-cuts") {
 		t.Fatalf("clip flags missing: %v", args)
 	}
-	want := "%(title)s (1m30s-4m30s) [%(id)s].%(ext)s"
+	want := titleField(testOut, " (1m30s-4m30s)") + " (1m30s-4m30s) [%(id)s].%(ext)s"
 	if !slices.Contains(args, want) {
 		t.Fatalf("template %s missing: %v", want, args)
 	}
@@ -873,7 +914,7 @@ func TestClipArgs(t *testing.T) {
 		t.Fatalf("open end missing: %v", args)
 	}
 	source := BuildSourceArgs(opts, testURL, testOut, false, 4, testTools, "1a2b3c4d", 480)
-	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, "%(title)s (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s") {
+	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, titleField(testOut, " (1m30s-end)")+" (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s") {
 		t.Fatalf("sized clip args: %v", source)
 	}
 	if args := BuildArgs(DefaultJobOptions(), testURL, testOut, false, 4, true, testTools); slices.Contains(args, "--download-sections") {

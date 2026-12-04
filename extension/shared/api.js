@@ -173,6 +173,8 @@ YTDL.api = (function () {
       request("DELETE", `/jobs?finished=true${failed ? "&failed=true" : ""}`, {timeout: TIMEOUTS.jobs}),
     putSettings: (settings) => request("PUT", "/settings", {body: settings, timeout: TIMEOUTS.jobs}),
     update: () => request("POST", "/update", {timeout: TIMEOUTS.update}),
+    // Restarts a failed yt-dlp/ffmpeg setup; only helpers whose /health has setup_retry know it
+    retrySetup: () => request("POST", "/setup", {timeout: TIMEOUTS.jobs}),
   };
 })();
 

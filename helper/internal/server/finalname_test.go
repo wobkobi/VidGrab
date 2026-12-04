@@ -17,7 +17,7 @@ func writingStarter(t *testing.T, title, ext string, extra ...string) *fakeStart
 	t.Helper()
 	return &fakeStarter{byArgs: func(argv []string) *fakeProc {
 		_, id, _ := strings.Cut(last(argv), "v=")
-		path := strings.NewReplacer("%(title)s", title, "%(id)s", id, "%(ext)s", ext).Replace(outputPath(argv))
+		path := fillTemplate(outputPath(argv), title, id, ext)
 		if err := os.WriteFile(path, []byte("new"), 0o644); err != nil {
 			t.Error(err)
 		}

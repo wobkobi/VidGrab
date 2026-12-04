@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ var DefaultKeepFinished = core.DefaultSettings().KeepFinished
 // MaxRememberedJobs caps every job the queue remembers. Past it, the oldest finished downloads
 // are forgotten even when failed or cancelled; active ones never are.
 const MaxRememberedJobs = 5000
+
+// StalePartsAge is how old a leftover partial file must be before the startup sweep deletes it
+// (see SweepStaleParts).
+const StalePartsAge = 24 * time.Hour
 
 // maxLineBytes bounds one line of yt-dlp output; anything longer is cut, never buffered.
 const maxLineBytes = 1 << 20
@@ -127,6 +132,9 @@ type JobView struct {
 	Converted *Conversion `json:"converted"`
 	// Embedded is what the download puts in the file besides its streams
 	Embedded Embedded `json:"embedded"`
+	// Warning names a fallback the download took instead of failing (one audio track when the
+	// dubs could not be listed, Opus sound left in an MP4), left out when there was none
+	Warning string `json:"warning,omitempty"`
 }
 
 // Embedded lists the subtitles, audio languages and chapters a download embeds, for the
@@ -184,6 +192,7 @@ type job struct {
 	converted *Conversion
 	// embedded's slices and pointer are replaced, never changed in place, like format
 	embedded Embedded
+	warning  string
 
 	// Runner bookkeeping, never serialised. running is true from dispatch until the runner
 	// has recorded the outcome; runID numbers each dispatch, and stoppedRun is the run a
@@ -234,6 +243,7 @@ func (j *job) view() JobView {
 		Format:     j.format,
 		Converted:  j.converted,
 		Embedded:   j.embedded,
+		Warning:    j.warning,
 	}
 }
 
@@ -753,7 +763,7 @@ func (q *JobQueue) Retry(id string) (JobView, error) {
 	}
 	j.status = StatusQueued
 	j.percent = 0
-	j.speed, j.eta, j.errMsg, j.detail, j.stage = "", "", "", "", ""
+	j.speed, j.eta, j.errMsg, j.detail, j.stage, j.warning = "", "", "", "", "", ""
 	j.sized = nil
 	j.format, j.converted = nil, nil
 	view := j.view()
@@ -838,20 +848,38 @@ func (q *JobQueue) forgetLocked(list []*download) int {
 	return len(forget)
 }
 
-// ClearFinished forgets every finished download (files untouched) and returns how many jobs it
-// removed. One with a failed job stays unless failed is set, so an error is not cleared away
-// along with the successes before it was read. A download with any job still active or
-// exiting stays whole.
+// ClearFinished forgets every finished download and returns how many jobs it removed. One
+// with a failed job stays unless failed is set, so an error is not cleared away along with the
+// successes before it was read. A download with any job still active or exiting stays whole.
+//
+// Finished files are untouched. The partial files a failed or cancelled job left are
+// deleted (see removePartials) in the background once the jobs are forgotten, since nothing
+// can resume them then and a large failed playlist must not hold up the request.
 func (q *JobQueue) ClearFinished(failed bool) int {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	var clear []*download
+	var unfinished []*job
 	for _, d := range q.downloadsLocked() {
-		if d.finished && (failed || !d.failed) {
-			clear = append(clear, d)
+		if !d.finished || (!failed && d.failed) {
+			continue
+		}
+		clear = append(clear, d)
+		for _, id := range d.ids {
+			if j := q.jobs[id]; j.status == StatusError || j.status == StatusCancelled {
+				unfinished = append(unfinished, j)
+			}
 		}
 	}
-	return q.forgetLocked(clear)
+	removed := q.forgetLocked(clear)
+	q.mu.Unlock()
+	if len(unfinished) > 0 {
+		go func() {
+			for _, j := range unfinished {
+				q.removePartials(j)
+			}
+		}()
+	}
+	return removed
 }
 
 // pruneFinishedLocked forgets the oldest successful downloads while more than q.keepFinished
@@ -1049,7 +1077,7 @@ func (q *JobQueue) run(j *job, runID int) {
 	tools := q.tools()
 	if err := os.MkdirAll(core.PartsDir(j.outDir), 0o755); err != nil {
 		log.Printf("jobs: could not create %s for %s: %v", j.outDir, j.videoID, err)
-		q.settle(j, runID, outcome{errMsg: "Could not start yt-dlp", detail: err.Error()})
+		q.settle(j, runID, outcome{errMsg: core.FolderErrorMessage(j.outDir), detail: err.Error()})
 		return
 	}
 	hideDir(core.PartsDir(j.outDir))
@@ -1139,6 +1167,7 @@ func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat,
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
+			q.warn(j, runID, "Couldn't list the dubbed audio tracks, so only the original sound was downloaded")
 		}
 		return nil, nil, "", nil
 	}
@@ -1160,10 +1189,12 @@ func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat,
 // stopped fix leaves the download as it was, since it still holds everything.
 func (q *JobQueue) fixMP4Audio(j *job, runID int, tools core.Tools, path, acodec string, channels int) outcome {
 	kept := outcome{filepath: path}
+	const warning = "Couldn't convert the sound to AAC, so some players may not play this MP4's sound"
 	// yt-dlp is done with the parts folder, so make sure it is there for ffmpeg's output
 	parts := core.PartsDir(j.outDir)
 	if err := os.MkdirAll(parts, 0o755); err != nil {
 		log.Printf("jobs: could not create %s for %s: %v", parts, j.videoID, err)
+		q.warn(j, runID, warning)
 		return kept
 	}
 	hideDir(parts)
@@ -1182,11 +1213,13 @@ func (q *JobQueue) fixMP4Audio(j *job, runID int, tools core.Tools, path, acodec
 	if err != nil || code != 0 || q.stopped(j, runID) {
 		log.Printf("jobs: could not re-encode the sound of %s (exit %d, %v), keeping it as it is", j.videoID, code, err)
 		removeWithRetry(temp)
+		q.warn(j, runID, warning)
 		return kept
 	}
 	if err := os.Rename(temp, path); err != nil {
 		log.Printf("jobs: could not replace %s with its AAC copy: %v", j.videoID, err)
 		removeWithRetry(temp)
+		q.warn(j, runID, warning)
 		return kept
 	}
 	// The details show the sound the file now has, not the one yt-dlp picked
@@ -1253,11 +1286,27 @@ func (q *JobQueue) download(j *job, runID int, args []string, parser *core.Outpu
 	case code == 0:
 		return outcome{filepath: parser.Filepath}
 	}
-	result := outcome{errMsg: parser.LastError, detail: parser.Detail()}
-	if result.errMsg == "" {
-		result.errMsg = fmt.Sprintf("yt-dlp exited with code %d", code)
+	raw := parser.LastError
+	if raw == "" {
+		raw = fmt.Sprintf("yt-dlp exited with code %d", code)
+	}
+	result := outcome{errMsg: core.JobErrorMessage(raw), detail: parser.Detail()}
+	// The detail is the output's tail, which normally ends with the error line; keep yt-dlp's
+	// own error there when a plain message replaced it and the tail does not hold it
+	if parser.LastError != "" && result.errMsg != raw && !strings.Contains(result.detail, raw) {
+		result.detail = strings.TrimSpace(raw + "\n" + result.detail)
 	}
 	return result
+}
+
+// warn records a fallback the run took on the job, unless a pause, cancel or shutdown claimed
+// the run (a stopped fix is not a failure worth a note).
+func (q *JobQueue) warn(j *job, runID int, warning string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if j.stoppedRun != runID {
+		j.warning = warning
+	}
 }
 
 // runProcess starts argv as j's current process, calls onLine for every output line and
@@ -1352,21 +1401,23 @@ func (q *JobQueue) settle(j *job, runID int, res outcome) {
 	q.mu.Unlock()
 }
 
-// removePartials deletes a cancelled job's leftover partial files.
+// removePartials deletes a cancelled or failed job's leftover partial files.
 //
-// Only files carrying the job's "[video id]" in its output folder are touched, and nothing is
-// removed while another live job downloads the same video into the same folder.
+// Only files of the job's video (see fileVideoID) in its output folder are touched, and
+// nothing is removed while another live job downloads the same video into the same folder.
 func (q *JobQueue) removePartials(j *job) {
+	if j.videoID == "" || j.outDir == "" {
+		return
+	}
 	q.mu.Lock()
 	for _, other := range q.jobs {
-		if other != j && other.videoID == j.videoID && other.outDir == j.outDir &&
+		if other != j && other.videoID == j.videoID && core.SamePath(other.outDir, j.outDir) &&
 			(other.running || other.status == StatusQueued || other.status == StatusPaused) {
 			q.mu.Unlock()
 			return
 		}
 	}
 	q.mu.Unlock()
-	marker := "[" + j.videoID + "]"
 	// The output folder still gets checked for partials left by helpers that wrote them there
 	for _, dir := range []string{core.PartsDir(j.outDir), j.outDir} {
 		entries, err := os.ReadDir(dir)
@@ -1375,12 +1426,28 @@ func (q *JobQueue) removePartials(j *job) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if strings.Contains(name, marker) && partialRe.MatchString(name) {
+			if fileVideoID(name) == j.videoID && partialRe.MatchString(name) {
 				removeWithRetry(filepath.Join(dir, name))
 			}
 		}
 	}
 	q.removePartsDirIfIdle(j.outDir)
+}
+
+// fileVideoID returns the video id in a name yt-dlp wrote from the output template,
+// "Title [id].<suffix>", or "" when it has none. The id is the last " [...]" followed by a
+// dot, so a title with brackets of its own ("Part [123]") never passes for another video's
+// file; ids have no spaces or brackets, so the suffix cannot hold one.
+func fileVideoID(name string) string {
+	i := strings.LastIndex(name, " [")
+	if i < 0 {
+		return ""
+	}
+	id, _, ok := strings.Cut(name[i+len(" ["):], "].")
+	if !ok || strings.ContainsAny(id, "[] ") {
+		return ""
+	}
+	return id
 }
 
 // removePartsDirIfIdle deletes outDir's intermediates folder when it is empty and no job is
@@ -1395,11 +1462,76 @@ func (q *JobQueue) removePartsDirIfIdle(outDir string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, other := range q.jobs {
-		if other.running && other.outDir == outDir {
+		if other.running && core.SamePath(other.outDir, outDir) {
 			return
 		}
 	}
 	_ = os.Remove(core.PartsDir(outDir))
+}
+
+// SweepStaleParts deletes leftovers older than maxAge from the intermediates folders of the
+// download folder and its group subfolders, and returns how many files it removed. They are
+// what a helper that exited mid-download (or a failed job never cleared) left behind: jobs
+// live only in memory, so nothing can resume them.
+//
+// Only files in a PartsDirName folder that match partialRe (or the MP4 audio fix's
+// ".audio.mp4" temp) go, never anything in the download folders themselves, so a finished
+// download is never touched. A file whose job is still in the queue is kept whatever its age.
+// The server runs it once at startup.
+func (q *JobQueue) SweepStaleParts(maxAge time.Duration) int {
+	root := q.downloadsDir()
+	dirs := []string{root}
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && entry.Name() != core.PartsDirName {
+				dirs = append(dirs, filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, outDir := range dirs {
+		parts := core.PartsDir(outDir)
+		entries, err := os.ReadDir(parts)
+		if err != nil {
+			continue
+		}
+		live := q.liveVideos(outDir)
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.Type().IsRegular() || !(partialRe.MatchString(name) || strings.HasSuffix(name, ".audio.mp4")) {
+				continue
+			}
+			if info, err := entry.Info(); err != nil || info.ModTime().After(cutoff) {
+				continue
+			}
+			if live[fileVideoID(name)] {
+				continue
+			}
+			if os.Remove(filepath.Join(parts, name)) == nil {
+				removed++
+			}
+		}
+		q.removePartsDirIfIdle(outDir)
+	}
+	if removed > 0 {
+		log.Printf("jobs: removed %d stale partial files", removed)
+	}
+	return removed
+}
+
+// liveVideos returns the video ids of the jobs the queue holds for outDir that are not
+// complete (a paused or failed one can still resume or retry), whose partial files stay.
+func (q *JobQueue) liveVideos(outDir string) map[string]bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	live := map[string]bool{}
+	for _, j := range q.jobs {
+		if (j.status != StatusComplete || j.running) && core.SamePath(j.outDir, outDir) {
+			live[j.videoID] = true
+		}
+	}
+	return live
 }
 
 // readLines calls fn for every line of r until EOF, decoding invalid UTF-8 as U+FFFD.

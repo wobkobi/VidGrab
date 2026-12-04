@@ -15,7 +15,7 @@ Open them from the popup's gear button or `about:addons`.
 | Most videos per download | 1000 | 1 to 2000 for one playlist download |
 | Finished downloads kept | 500 | 50 to 2000. Past it the oldest successful downloads leave the popup; failed ones stay until cleared |
 | Notifications | On | |
-| Auto-update yt-dlp | On | Checks GitHub at most once a day and only updates while nothing is downloading |
+| Auto-update yt-dlp | On | Checks GitHub once a day for as long as the helper runs, and only updates while nothing is downloading: an update that downloads held up is installed once they finish |
 | Page selectors | | Where the buttons go on watch pages and Shorts. Change these if YouTube moves its buttons; **Reset selectors** restores the defaults |
 
 **Test backend** shows whether the helper is reachable and which versions it runs. **Reset all to defaults** fills the form with the defaults; nothing changes until you click **Save**.

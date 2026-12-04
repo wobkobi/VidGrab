@@ -71,10 +71,13 @@ var (
 )
 
 // ToolsState is the part of system.Tools the server needs: the setup state for /health and
-// the 503 answer, and the tool paths once ready.
+// the 503 answer, the tool paths once ready, whether ffmpeg is among them, and Start to retry
+// a failed setup (POST /setup).
 type ToolsState interface {
 	Status() system.ToolsStatus
 	Paths() (ytdlp string, ffmpegDir string, ok bool)
+	FfmpegReady() bool
+	Start()
 }
 
 // InfoFetcher returns raw yt-dlp JSON for a canonical URL (core.FetchRawInfo's contract: items
@@ -99,8 +102,8 @@ type Config struct {
 	Updater *system.Updater
 	// FetchInfo runs yt-dlp -J; by default core.FetchRawInfo with the Tools paths.
 	FetchInfo InfoFetcher
-	// Ffmpeg reports whether ffmpeg is usable; by default whether the tools are ready, since
-	// setup always provides ffmpeg.
+	// Ffmpeg reports whether ffmpeg is usable; by default Tools.FfmpegReady, which is false
+	// when a failed setup left yt-dlp in place without ffmpeg.
 	Ffmpeg func() bool
 	// DownloadsDir returns the download folder; system.DownloadsDir by default.
 	DownloadsDir func() string
@@ -240,10 +243,7 @@ func New(cfg Config) *Server {
 		s.cfg.FetchInfo = s.fetchWithTools
 	}
 	if s.cfg.Ffmpeg == nil {
-		s.cfg.Ffmpeg = func() bool {
-			_, _, ok := s.cfg.Tools.Paths()
-			return ok
-		}
+		s.cfg.Ffmpeg = s.cfg.Tools.FfmpegReady
 	}
 	if s.cfg.OpenFile == nil {
 		s.cfg.OpenFile = system.OpenFile
@@ -699,6 +699,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /jobs/{id}/{action}", handlerFunc(s.handleJobAction))
 	mux.Handle("PUT /settings", handlerFunc(s.handlePutSettings))
 	mux.Handle("POST /update", handlerFunc(s.handleUpdate))
+	mux.Handle("POST /setup", handlerFunc(s.handleSetup))
 	mux.Handle("POST /shutdown", handlerFunc(s.handleShutdown))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern != "" {
@@ -737,7 +738,9 @@ type healthBody struct {
 	Cookies         bool               `json:"cookies"`
 	AutoUpdate      bool               `json:"auto_update"`
 	Tools           system.ToolsStatus `json:"tools"`
-	Proof           string             `json:"proof,omitempty"`
+	// SetupRetry tells the add-on POST /setup exists, so it can offer to retry a failed setup
+	SetupRetry bool   `json:"setup_retry"`
+	Proof      string `json:"proof,omitempty"`
 }
 
 func (s *Server) handleHealth(r *http.Request) (int, any, error) {
@@ -766,6 +769,7 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 		Cookies:         settings.Cookies,
 		AutoUpdate:      settings.AutoUpdate,
 		Tools:           s.cfg.Tools.Status(),
+		SetupRetry:      true,
 	}
 	if s.cfg.Token != "" && nonce != "" {
 		body.Proof = auth.Proof(s.cfg.Token, nonce)
@@ -774,7 +778,8 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 }
 
 // requireTools answers 503 while yt-dlp and ffmpeg are being set up, with the current step (or
-// the setup error) as the detail.
+// the setup error) as the detail. Once yt-dlp is in place it passes even when the ffmpeg step
+// failed: a download that needs ffmpeg is then refused by the 422 check instead.
 func (s *Server) requireTools() error {
 	if _, _, ok := s.cfg.Tools.Paths(); ok {
 		return nil
@@ -942,6 +947,16 @@ func (s *Server) runUpdate(ctx context.Context) (system.UpdateResult, error) {
 	return s.cfg.Updater.Update(ctx)
 }
 
+// handleSetup retries a failed tool setup and answers {"tools": status}. Any other state is
+// answered as it is: a setup already running or finished needs no retry.
+func (s *Server) handleSetup(*http.Request) (int, any, error) {
+	if s.cfg.Tools.Status().State == system.ToolsError {
+		log.Printf("server: retrying the tool setup")
+		s.cfg.Tools.Start()
+	}
+	return http.StatusOK, map[string]any{"tools": s.cfg.Tools.Status()}, nil
+}
+
 func (s *Server) handleShutdown(*http.Request) (int, any, error) {
 	log.Printf("server: shutdown requested")
 	s.stop()
@@ -1014,9 +1029,10 @@ func Listen(port int) (net.Listener, error) {
 // A port already in use is not an error: when the owner proves it knows the token another
 // helper is running, and otherwise the extension refuses that program, so both exit 0
 // quietly. Once the port is bound, yt-dlp's private temp folder is emptied (no yt-dlp of
-// this data directory can be running then) and tool setup starts. Once the tools are ready
-// the installed version is read and the automatic yt-dlp update runs. On the way out every
-// download is killed.
+// this data directory can be running then), tool setup starts, and stale leftovers of
+// downloads an earlier run never finished are swept from the download folders. Once the tools
+// are ready the installed version is read and the automatic yt-dlp update runs, again each day
+// while the server lives. On the way out every download is killed.
 func Run(ctx context.Context, opts RunOptions) int {
 	token, err := auth.LoadToken(filepath.Join(opts.DataDir, auth.TokenFile))
 	if err != nil {
@@ -1053,8 +1069,12 @@ func Run(ctx context.Context, opts RunOptions) int {
 		cfg.DownloadsDir = func() string { return dir }
 	}
 	srv := New(cfg)
+	// Sweep before serving, so no job can start writing partials the sweep then judges stale
+	srv.queue.SweepStaleParts(StalePartsAge)
 	return srv.serve(ctx, listener, opts.IdleTimeout, func(ctx context.Context) {
-		autoUpdate(ctx, tools, updater, func() bool { return srv.settings.get().AutoUpdate })
+		enabled := func() bool { return srv.settings.get().AutoUpdate }
+		idle := func() bool { return !srv.queue.Busy() }
+		autoUpdate(ctx, tools, updater, enabled, idle)
 	})
 }
 
@@ -1117,11 +1137,12 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, idleTimeout t
 	return code
 }
 
-// autoUpdate waits for the first-run tool setup, then runs system.Updater.AutoUpdate: it
-// reads the installed yt-dlp version into the cache /health serves (whatever the auto-update
-// setting), runs the daily yt-dlp check and, when enabled, the update (which holds the queue
-// through the wrapped Install, see New).
-func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, enabled func() bool) {
+// autoUpdate waits for the first-run tool setup, then runs system.Updater.RunAutoUpdates until
+// ctx ends: it reads the installed yt-dlp version into the cache /health serves (whatever the
+// auto-update setting), runs the daily yt-dlp check and, when enabled, the update (which holds
+// the queue through the wrapped Install, see New). idle reports an empty queue, for retrying
+// an update that downloads postponed.
+func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, enabled, idle func() bool) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -1134,7 +1155,7 @@ func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, 
 		case <-ticker.C:
 		}
 	}
-	updater.AutoUpdate(ctx, enabled)
+	updater.RunAutoUpdates(ctx, enabled, idle)
 }
 
 // listTimeout bounds an /info call for a playlist or channel under the given list_limit,

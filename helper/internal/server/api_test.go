@@ -115,11 +115,14 @@ func (f *fakeFetcher) recorded() []fetchCall {
 	return append([]fetchCall(nil), f.calls...)
 }
 
-// fakeTools reports a settable setup state.
+// fakeTools reports a settable setup state. ytdlpOnly serves yt-dlp without ffmpeg, as a
+// setup whose ffmpeg step failed does; starts counts Start calls.
 type fakeTools struct {
-	mu     sync.Mutex
-	status system.ToolsStatus
-	ready  bool
+	mu        sync.Mutex
+	status    system.ToolsStatus
+	ready     bool
+	ytdlpOnly bool
+	starts    int
 }
 
 func readyTools() *fakeTools {
@@ -135,10 +138,26 @@ func (f *fakeTools) Status() system.ToolsStatus {
 func (f *fakeTools) Paths() (string, string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.ready {
+	if !f.ready && !f.ytdlpOnly {
 		return "", "", false
 	}
 	return "yt-dlp", "", true
+}
+
+func (f *fakeTools) FfmpegReady() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready
+}
+
+// Start moves a failed setup back to installing, as system.Tools.Start does.
+func (f *fakeTools) Start() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	if f.status.State == system.ToolsError {
+		f.status = system.ToolsStatus{State: system.ToolsInstalling, Step: "Preparing"}
+	}
 }
 
 func (f *fakeTools) set(status system.ToolsStatus, ready bool) {
@@ -535,6 +554,51 @@ func TestHealthReportsToolsSetup(t *testing.T) {
 	}
 	if body["ffmpeg"] != false {
 		t.Fatal("ffmpeg reported before setup finished")
+	}
+}
+
+func TestSetupRetry(t *testing.T) {
+	e := newEnv(t)
+	if body := e.get("/health").json(t); body["setup_retry"] != true {
+		t.Fatalf("setup_retry = %v", body["setup_retry"])
+	}
+	// A setup that is ready (or running) is left alone
+	resp := e.post("/setup", nil)
+	expectStatus(t, resp, 200)
+	if tools := resp.json(t)["tools"].(map[string]any); tools["state"] != "ready" || e.tools.starts != 0 {
+		t.Fatalf("tools %v after %d starts", tools, e.tools.starts)
+	}
+
+	e.tools.set(system.ToolsStatus{State: system.ToolsError, Error: core.SetupFailed, Detail: "the archive has no ffprobe.exe"}, false)
+	if tools := e.get("/health").json(t)["tools"].(map[string]any); tools["detail"] != "the archive has no ffprobe.exe" {
+		t.Fatalf("tools %v", tools)
+	}
+	resp = e.post("/setup", nil)
+	expectStatus(t, resp, 200)
+	if tools := resp.json(t)["tools"].(map[string]any); tools["state"] != "installing" || e.tools.starts != 1 {
+		t.Fatalf("tools %v after %d starts", tools, e.tools.starts)
+	}
+}
+
+func TestYtdlpWorksWhenOnlyFfmpegSetupFailed(t *testing.T) {
+	// The default ffmpeg check, which follows the tools
+	e := newEnv(t, func(_ *testEnv, c *Config) { c.Ffmpeg = nil })
+	e.tools.set(system.ToolsStatus{State: system.ToolsError, Error: core.SetupFailed}, false)
+	e.tools.mu.Lock()
+	e.tools.ytdlpOnly = true
+	e.tools.mu.Unlock()
+
+	body := e.get("/health").json(t)
+	if body["ffmpeg"] != false || body["tools"].(map[string]any)["state"] != "error" {
+		t.Fatalf("health %s", e.get("/health").body)
+	}
+	expectStatus(t, e.get(infoURL(videoURL)), 200)
+	resp := e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "video", "quality": "720"}})
+	expectStatus(t, resp, 202)
+	resp = e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "video", "quality": "best"}})
+	expectStatus(t, resp, 422)
+	if resp.json(t)["error"] != "This download needs ffmpeg" {
+		t.Fatalf("body %s", resp.body)
 	}
 }
 

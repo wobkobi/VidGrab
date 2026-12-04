@@ -19,9 +19,26 @@ All notable changes to this project are documented here. The format follows
   kept for the next video.
 - **Helper:** Jobs report the subtitles, audio languages and chapters they embed (`embedded`), and
   `/info` reports what a video has (`extras`).
+- **Popup:** A failed yt-dlp and ffmpeg setup has a Try again button, and hovering the reason
+  shows the full error.
+- **Popup:** A download's details add a Note when it took a fallback instead of failing: only the
+  original sound kept because the dubbed tracks couldn't be listed, or Opus sound left in an MP4
+  because converting it to AAC failed.
+- **Helper:** `POST /setup` retries a failed tool setup, and `/health` reports `setup_retry` and
+  the raw setup error as `tools.detail`. Jobs carry a `warning` when they took a fallback.
 
 ### Changed
 
+- **Helper:** Setup and download errors say what to do: no internet or GitHub rate limiting
+  during setup, a sign-in, age check, private or members-only video, Firefox's cookies locked by
+  another profile, or a download folder it can't write to. The raw error stays in the details.
+- **Helper:** Automatic yt-dlp updates are checked once a day for as long as the helper runs,
+  not only when it starts, and an update held up by running downloads or a setup retry is
+  installed once they finish.
+- **Helper:** When only the ffmpeg download fails during setup, yt-dlp is used anyway: video info
+  and downloads that don't need ffmpeg work while the popup offers to retry the rest.
+- **Helper:** Long titles are shortened so the whole path, including the pieces in
+  `.vidgrab-parts`, stays within Windows' 260-character limit.
 - **Popup:** The details' hover text is a larger tooltip inside the popup, in place of the
   browser's small one, and no longer shows raw codec names such as `av01.0.12M.08`.
 - **Popup:** The details' Format line is now File, showing just the file type and size, without
@@ -48,6 +65,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Helper:** Clearing failed or cancelled downloads deletes the pieces they left in
+  `.vidgrab-parts`, and pieces more than a day old that no download owns are deleted when the
+  helper starts, so the hidden folder no longer fills up.
 - **Popup:** A download's details no longer list Subtitles, Dubbed audio or Chapters as embedded
   when the video had none to add (for dubs, when it had only YouTube's automatic AI dubs, which
   are skipped).

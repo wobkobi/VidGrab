@@ -15,14 +15,15 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 
 | Method and path | Body or query | Response |
 |---|---|---|
-| `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error}}`, plus `proof` when a nonce is sent |
+| `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error, detail?}, setup_retry}`, plus `proof` when a nonce is sent. `setup_retry` is `true` on helpers that have `POST /setup` |
 | `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries, extras}`. A video's `extras` is `{subtitles, dubs, chapters}`: subtitle language names, the audio language codes `embed_dubs` would keep (original first, empty without a recorded dub) and the chapter count; a playlist has none. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
 | `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
 | `GET /jobs` | | `{jobs: [Job]}` |
 | `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing |
 | `DELETE /jobs` | `?finished=true`, with `&failed=true` to also clear downloads with a failed or cancelled video | `{removed}` (files are kept) |
 | `PUT /settings` | `{concurrency?: 1-5, fragments?: 1-8, cookies?, auto_update?, list_limit?: 50-5000, group_limit?: 1-2000, keep_finished?: 50-2000}` | Settings object |
-| `POST /update` | | `{updated, version}`. 409 while downloads are active |
+| `POST /update` | | `{updated, version}`. 409 while downloads are active or the yt-dlp and ffmpeg setup is downloading |
+| `POST /setup` | | `{tools}`, the same object as in `/health`. Restarts the yt-dlp and ffmpeg setup when it failed (`tools.state` `error`); any other state is answered as it is |
 | `POST /shutdown` | | `{status: "stopping"}`, then cancels running jobs and exits. Used by install and uninstall |
 
 ## Option values
@@ -40,11 +41,14 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | `embed_tags`, `embed_thumbnail`, `embed_chapters`, `embed_subs`, `embed_dubs` | Booleans, all `false` by default. Need ffmpeg and are skipped without it. `embed_dubs` keeps every human-dubbed language as its own audio track, original first (AI dubs are left out). A max size skips the thumbnail, subtitles and dubs, a clip skips chapters and subtitles, and audio skips subtitles and dubs. With ffmpeg every file except an MKV video gets a stream summary in its comment tag whatever these say |
 | `items` | A 1-based range like `1-10,15` |
 
-`tools.state` is `installing`, `ready` or `error`.
+`tools.state` is `installing`, `ready` or `error`. After an error, `tools.error` is a short message saying what went wrong (no connection, GitHub rate limiting, a corrupted download, or "Setting up yt-dlp and ffmpeg failed") and `tools.detail` the raw error behind it. When only the ffmpeg step failed, yt-dlp is still used: `/info` and downloads that don't need ffmpeg work, `ffmpeg` stays `false` and the rest get the 422 "needs ffmpeg" answer.
 
 ## Job
 
-`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded}`.
+`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded, warning?}`.
+
+- `error` is a short message saying what to do for common failures (a sign-in or age check, a private or members-only video, Firefox's cookies locked, the download folder not writable), otherwise yt-dlp's own error line. `detail` keeps the raw output.
+- `warning` is only present when the download took a fallback instead of failing: it kept one audio track because the dubs could not be listed, or the MP4's sound could not be converted to AAC.
 
 - `format` is `null` until yt-dlp has picked a format, then `{format_id, format_note, ext, vcodec, acodec, width, height, fps, dynamic_range, vbr, abr, tbr, asr, audio_channels, filesize, size_approx}`. Fields yt-dlp doesn't know are left out. A merged download is one format, such as `137+140`. When MP4 sound is re-encoded to AAC, `acodec` and `abr` describe the new sound.
 - `converted` is `null` unless a size-limited video was re-encoded, then `{codec, encoder, height, fps, video_kbps, audio_kbps, channels}`.

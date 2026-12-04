@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -366,7 +367,7 @@ func TestFailedRunWithoutErrorLineReportsExitCode(t *testing.T) {
 	id := create(t, q, watchURL(videos[0]), defaults())
 	waitFor(t, func() bool { return status(t, q, id) == "error" })
 	job := snapshot(t, q, id)
-	if str(job.Error) != "yt-dlp exited with code 3" || job.Detail != nil {
+	if str(job.Error) != "Download failed (yt-dlp exited with code 3)" || job.Detail != nil {
 		t.Fatalf("error %q detail %q", str(job.Error), str(job.Detail))
 	}
 }
@@ -1399,5 +1400,173 @@ func TestPrepareChildTempEmptiesFolder(t *testing.T) {
 	}
 	if core.ChildTempDir() != filepath.Join(dataDir, "tmp") {
 		t.Fatalf("child temp %q", core.ChildTempDir())
+	}
+}
+
+// writeFiles creates each name in dir with the given modification time.
+func writeFiles(t *testing.T, dir string, at time.Time, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestClearFinishedRemovesFailedPartials(t *testing.T) {
+	dir := t.TempDir()
+	lines := []string{"ERROR: [youtube] " + videos[0] + ": Video unavailable"}
+	starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+		if strings.Contains(last(argv), videos[0]) {
+			return newFakeProc(lines, 1, false)
+		}
+		return newFakeProc(nil, 0, false)
+	}}
+	q := makeQueue(t, dir, starter)
+	failed := create(t, q, watchURL(videos[0]), defaults())
+	done := create(t, q, watchURL(videos[1]), defaults())
+	waitFor(t, func() bool { return status(t, q, failed) == "error" && status(t, q, done) == "complete" })
+	now := time.Now()
+	writeFiles(t, core.PartsDir(dir), now, "T ["+videos[0]+"].f137.mp4.part", "T ["+videos[0]+"].mp4.ytdl")
+	writeFiles(t, dir, now, "T ["+videos[0]+"].mp4", "Done.mp4")
+
+	// Without failed=true the failed download stays, and so do its partials
+	q.ClearFinished(false)
+	if got := listDir(t, core.PartsDir(dir)); len(got) != 2 {
+		t.Fatalf("partials %v removed with the failed job still listed", got)
+	}
+	if removed := q.ClearFinished(true); removed != 1 {
+		t.Fatalf("removed %d", removed)
+	}
+	// The removal runs in the background after the job is forgotten
+	waitFor(t, func() bool {
+		_, err := os.Stat(core.PartsDir(dir))
+		return os.IsNotExist(err)
+	})
+	// Finished files are never touched, even one still named with its id
+	if got := listDir(t, dir); !slices.Equal(got, []string{"Done.mp4", "T [" + videos[0] + "].mp4"}) {
+		t.Fatalf("download folder %v", got)
+	}
+}
+
+// A title holding another video's "[id]" must not make that video's cleanup take the file.
+func TestClearFinishedSparesTitleWithSameID(t *testing.T) {
+	dir := t.TempDir()
+	lines := []string{"ERROR: [youtube] " + videos[0] + ": Video unavailable"}
+	starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+		return newFakeProc(lines, 1, false)
+	}}
+	q := makeQueue(t, dir, starter)
+	failed := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, failed) == "error" })
+	decoy := "Part [" + videos[0] + "] [" + videos[1] + "].f137.mp4.part-Frag3"
+	writeFiles(t, core.PartsDir(dir), time.Now(), decoy, "T ["+videos[0]+"].f137.mp4.part-Frag3")
+	q.ClearFinished(true)
+	waitFor(t, func() bool { return slices.Equal(listDir(t, core.PartsDir(dir)), []string{decoy}) })
+}
+
+func TestFileVideoID(t *testing.T) {
+	for name, want := range map[string]string{
+		"Title [123].mp4":                         "123",
+		"Part [123] [456789].f137.mp4.part-Frag3": "456789",
+		"Part [123] of something.mp4":             "",
+		"Title [123]":                             "",
+		"notes.txt":                               "",
+		"Title [a b].mp4":                         "",
+	} {
+		if got := fileVideoID(name); got != want {
+			t.Errorf("fileVideoID(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSweepStaleParts(t *testing.T) {
+	dir := t.TempDir()
+	group := filepath.Join(dir, "Stories")
+	old, fresh := time.Now().Add(-48*time.Hour), time.Now()
+	stale := []string{"A [" + videos[0] + "].f137.mp4.part", "A [" + videos[0] + "].mp4.ytdl", "A [" + videos[0] + "].audio.mp4"}
+	writeFiles(t, core.PartsDir(dir), old, stale...)
+	writeFiles(t, core.PartsDir(dir), old, "notes.txt", "B ["+videos[2]+"].f137.mp4.part")
+	writeFiles(t, core.PartsDir(dir), fresh, "C ["+videos[3]+"].f140.m4a.part")
+	writeFiles(t, core.PartsDir(group), old, "D ["+videos[1]+"].f137.mp4.part-Frag3")
+	// Old finished files in the download folders themselves stay whatever they look like
+	writeFiles(t, dir, old, "Done.mp4", "E ["+videos[0]+"].f137.mp4")
+
+	q := makeQueue(t, dir, newBlockingStarter(), withConcurrency(0))
+	create(t, q, watchURL(videos[2]), defaults()) // queued, so its partials belong to a live job
+	if removed := q.SweepStaleParts(StalePartsAge); removed != len(stale)+1 {
+		t.Fatalf("removed %d, want %d", removed, len(stale)+1)
+	}
+	if got := listDir(t, core.PartsDir(dir)); !slices.Equal(got, []string{"B [" + videos[2] + "].f137.mp4.part", "C [" + videos[3] + "].f140.m4a.part", "notes.txt"}) {
+		t.Fatalf("parts folder %v", got)
+	}
+	if _, err := os.Stat(core.PartsDir(group)); !os.IsNotExist(err) {
+		t.Fatal("the emptied group parts folder was left")
+	}
+	if got := listDir(t, dir); !slices.Equal(got, []string{".vidgrab-parts", "Done.mp4", "E [" + videos[0] + "].f137.mp4", "Stories"}) {
+		t.Fatalf("download folder %v", got)
+	}
+}
+
+func TestDubsListFailureWarns(t *testing.T) {
+	starter := &fakeStarter{factory: func() *fakeProc { return newFakeProc(nil, 0, false) }}
+	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
+		c.VideoInfo = func(context.Context, string) (map[string]any, error) { return nil, errors.New("HTTP Error 429") }
+	})
+	opts := defaults()
+	opts.EmbedDubs = true
+	id := create(t, q, watchURL(videos[0]), opts)
+	waitFor(t, func() bool { return status(t, q, id) == "complete" })
+	if got := snapshot(t, q, id).Warning; !strings.Contains(got, "only the original sound") {
+		t.Fatalf("warning %q", got)
+	}
+	// A download that took no fallback has none, and the JSON leaves it out
+	plain := create(t, q, watchURL(videos[1]), defaults())
+	waitFor(t, func() bool { return status(t, q, plain) == "complete" })
+	if _, ok := marshalMap(t, snapshot(t, q, plain))["warning"]; ok {
+		t.Fatal("warning present without a fallback")
+	}
+}
+
+func TestFailedAudioFixWarns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a ["+videos[0]+"].mp4")
+	starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+		if strings.HasPrefix(filepath.Base(argv[0]), "ffmpeg") {
+			return newFakeProc([]string{"Unknown encoder"}, 1, false)
+		}
+		if err := os.WriteFile(path, []byte("opus"), 0o600); err != nil {
+			t.Error(err)
+		}
+		return newFakeProc([]string{"YTDLP_FILE " + path, "YTDLP_CODECS vp09.00.40.08 opus 130 2"}, 0, false)
+	}}
+	q := makeQueue(t, dir, starter)
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, id) == "complete" })
+	if got := snapshot(t, q, id).Warning; !strings.Contains(got, "AAC") {
+		t.Fatalf("warning %q", got)
+	}
+}
+
+func TestUnwritableFolderError(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A folder inside a regular file can never be created
+	dir := filepath.Join(blocker, "Downloads")
+	q := makeQueue(t, dir, newBlockingStarter())
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, id) == "error" })
+	job := snapshot(t, q, id)
+	if str(job.Error) != "Can't write to "+dir || job.Detail == nil {
+		t.Fatalf("error %q detail %q", str(job.Error), str(job.Detail))
 	}
 }
