@@ -160,8 +160,9 @@ test("helperOutdated flags helpers older than MIN_HELPER_VERSION only", () => {
   assert.equal(constants.helperOutdated("2.3.0"), true);
   assert.equal(constants.helperOutdated("2.5.9"), true);
   assert.equal(constants.helperOutdated(constants.MIN_HELPER_VERSION), false);
-  assert.equal(constants.helperOutdated("2.6.1"), false);
-  assert.equal(constants.helperOutdated("2.10.0"), false);
+  assert.equal(constants.helperOutdated("2.11.9"), true);
+  assert.equal(constants.helperOutdated("2.12.1"), false);
+  assert.equal(constants.helperOutdated("2.13.0"), false);
   assert.equal(constants.helperOutdated("3.0"), false);
   for (const version of ["dev", "", null, undefined, 2]) assert.equal(constants.helperOutdated(version), false);
 });
@@ -197,4 +198,57 @@ test("maxSizeValue resolves the choice and custom field", () => {
   assert.equal(constants.maxSizeValue(constants.MAX_SIZE_CUSTOM, ""), null);
   assert.equal(constants.maxSizeValue(constants.MAX_SIZE_CUSTOM, "5000"), null);
   assert.equal(constants.maxSizeValue("junk", ""), 0);
+});
+
+test("metadataBlocked matches what the helper embeds", () => {
+  const video = {kind: "video", max_size_mb: 0};
+  for (const {key} of constants.METADATA) assert.equal(constants.metadataBlocked(key, video), "");
+  assert.equal(constants.metadataBlocked("embed_subs", {kind: "audio"}), "Video only");
+  assert.equal(constants.metadataBlocked("embed_thumbnail", {kind: "audio", max_size_mb: 10}), "");
+  assert.equal(constants.metadataBlocked("embed_thumbnail", {...video, max_size_mb: 10}), "Not with a max size");
+  assert.equal(constants.metadataBlocked("embed_subs", {...video, max_size_mb: 10}), "Not with a max size");
+  assert.equal(constants.metadataBlocked("embed_chapters", {...video, max_size_mb: 10}), "");
+  assert.equal(constants.metadataBlocked("embed_chapters", {...video, clip_start: 30}), "Not for clips");
+  assert.equal(constants.metadataBlocked("embed_subs", {...video, clip_end: 60}), "Not for clips");
+  assert.equal(constants.metadataBlocked("embed_tags", {...video, clip_start: 30, max_size_mb: 10}), "");
+  assert.equal(constants.metadataBlocked("embed_tags", null), "");
+});
+
+test("download presets round-trip and anything else is Custom", () => {
+  for (const preset of constants.DOWNLOAD_PRESETS) {
+    const options = constants.presetOptions(preset.value);
+    if (preset.value === constants.PRESET_CUSTOM) {
+      assert.equal(options, null);
+      continue;
+    }
+    for (const {key} of constants.METADATA) assert.equal(typeof options[key], "boolean");
+    // Applied over the defaults, as the panel and options page do
+    assert.equal(constants.downloadPreset({...constants.DEFAULT_SETTINGS.defaults, ...options}), preset.value);
+    // A hand change to any field the preset sets makes it Custom
+    for (const [key, value] of Object.entries(options)) {
+      if (key === "kind") continue;
+      const changed = typeof value === "boolean" ? !value : key === "max_size_mb" ? 50 : "other";
+      assert.equal(constants.downloadPreset({...options, [key]: changed}), constants.PRESET_CUSTOM, `${preset.value} ${key}`);
+    }
+  }
+  assert.equal(constants.downloadPreset(null), constants.PRESET_CUSTOM);
+  assert.equal(constants.presetOptions("nope"), null);
+});
+
+test("the shipped default is Standard and presets ignore the other tab", () => {
+  assert.equal(constants.downloadPreset(constants.DEFAULT_SETTINGS.defaults), "standard");
+  // Music is audio, so the video fields left behind don't count
+  const music = {...constants.DEFAULT_SETTINGS.defaults, quality: "720", max_size_mb: 50, ...constants.presetOptions("music")};
+  assert.equal(constants.downloadPreset(music), "music");
+  assert.equal(constants.downloadPreset({...constants.presetOptions("discord"), audio_bitrate: "128"}), "discord");
+  assert.equal(constants.presetOptions("discord").max_size_mb, 20);
+});
+
+test("mergeSettings keeps boolean metadata defaults only", () => {
+  assert.equal(constants.mergeSettings({}).defaults.embed_tags, false);
+  const merged = constants.mergeSettings({defaults: {embed_tags: true, embed_subs: "yes", embed_chapters: 1}});
+  assert.equal(merged.defaults.embed_tags, true);
+  assert.equal(merged.defaults.embed_subs, false);
+  assert.equal(merged.defaults.embed_chapters, false);
+  assert.equal(merged.defaults.embed_thumbnail, false);
 });

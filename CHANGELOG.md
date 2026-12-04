@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.12.0] - 2026-12-04
+
+### Added
+
+- **Popup:** An arrow beside each download's format tag shows what yt-dlp picked: the video and
+  audio codecs with resolution, frame rate, HDR, bitrates and sample rate, the format id and
+  size, what a Max size download was converted to, the clip and what was embedded.
+- **Panel:** A Preset select at the top sets the whole download in one go: Standard, Movie,
+  Music / podcast, Video podcast, Discord (20 MB) or Phone. Changing anything shows Custom.
+- **Panel:** A Metadata section chooses what is embedded per video or playlist: tags,
+  thumbnail, chapters and subtitles (every language the uploader added). All are off unless
+  ticked, and a max size, clip or audio download greys out the ones that can't apply.
+- **Options:** The Default download card has the same Preset select and metadata boxes, so the
+  one-click button can use them.
+- **Downloads:** Every file gets a stream summary in its comment tag (Explorer's Details tab)
+  describing the saved file: resolution, frame rate and codecs for video, format, bitrate,
+  sample rate and channels for audio, and the new values for a video converted to fit.
+
+### Changed
+
+- **Downloads:** Title, channel, date and description tags are only embedded when Tags is
+  ticked.
+- **Popup:** The add-on needs helper 2.12.0 or newer.
+
 ## [2.11.0] - 2026-12-03
 
 ### Added

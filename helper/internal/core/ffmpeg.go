@@ -169,6 +169,8 @@ type EncodeJob struct {
 	Plan    EncodePlan
 	// Seconds is the output's length, 0 when unknown; long outputs get a faster AV1 preset.
 	Seconds float64
+	// Comment replaces the source's comment tag (its stream summary) when set.
+	Comment string
 }
 
 // scaleFilter sizes the shorter side to height without upscaling, so portrait Shorts get the
@@ -216,7 +218,11 @@ func (e EncodeJob) Passes() [][]string {
 	if e.Plan.AudioKbps <= 0 {
 		audio = []string{"-an"}
 	}
-	tail := append(audio, "-map_metadata", "0", "-movflags", "+faststart", "-f", "mp4", e.Output)
+	tail := append(audio, "-map_metadata", "0")
+	if e.Comment != "" {
+		tail = append(tail, "-metadata", "comment="+e.Comment)
+	}
+	tail = append(tail, "-movflags", "+faststart", "-f", "mp4", e.Output)
 
 	if e.Encoder != EncoderX264 {
 		args := append(head(), final...)
@@ -371,9 +377,14 @@ func FixAudioKbps(channels int) int {
 }
 
 // MP4AudioFixArgs returns the ffmpeg command that copies source to output with every stream
-// kept as it is except the sound, which becomes AAC at FixAudioKbps(channels).
-func MP4AudioFixArgs(ffmpeg, source, output string, channels int) []string {
-	return []string{ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", source,
+// kept as it is except the sound, which becomes AAC at FixAudioKbps(channels). A non-empty
+// comment replaces the source's stream summary, which names the old sound codec.
+func MP4AudioFixArgs(ffmpeg, source, output string, channels int, comment string) []string {
+	args := []string{ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", source,
 		"-map", "0", "-c", "copy", "-c:a", "aac", "-b:a", strconv.Itoa(FixAudioKbps(channels)) + "k",
-		"-map_metadata", "0", "-movflags", "+faststart", "-f", "mp4", output}
+		"-map_metadata", "0"}
+	if comment != "" {
+		args = append(args, "-metadata", "comment="+comment)
+	}
+	return append(args, "-movflags", "+faststart", "-f", "mp4", output)
 }

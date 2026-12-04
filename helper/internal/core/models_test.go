@@ -138,7 +138,7 @@ func TestSettingsApplyAndJSON(t *testing.T) {
 
 func TestJobOptionsJSONAndValidate(t *testing.T) {
 	data, _ := json.Marshal(DefaultJobOptions())
-	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0}` {
+	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false}` {
 		t.Fatalf("json = %s", data)
 	}
 	if DefaultJobOptions().Validate() != nil {
@@ -292,5 +292,18 @@ func TestClipLabelAndLength(t *testing.T) {
 	audio.Kind, audio.AudioFormat = "audio", "m4a"
 	if !NeedsFfmpeg(audio) {
 		t.Error("a clipped m4a download should need ffmpeg")
+	}
+}
+
+func TestDecodeJobOptionsMetadata(t *testing.T) {
+	opts, err := DecodeJobOptions([]byte(`{"embed_tags": true, "embed_subs": "yes", "embed_thumbnail": null, "embed_chapters": 0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.EmbedTags || !opts.EmbedSubs || opts.EmbedThumbnail || opts.EmbedChapters {
+		t.Errorf("opts %+v", opts)
+	}
+	if _, err := DecodeJobOptions([]byte(`{"embed_tags": "maybe"}`)); err == nil || !strings.Contains(err.Error(), "embed_tags") {
+		t.Errorf("err = %v", err)
 	}
 }

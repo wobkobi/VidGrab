@@ -186,8 +186,16 @@ function createRow(id) {
   });
   row.channel = el("div", "job-channel muted small");
   row.tag = el("span", "tag");
+  // Opens the format details; rows survive the refresh, so the choice stays while the popup is open
+  row.more = el("button", "job-more");
+  row.more.type = "button";
+  row.more.append(el("span", "job-chevron"));
+  row.more.addEventListener("click", () => setExpanded(row, !row.expanded));
+  row.details = el("dl", "job-details muted small");
+  row.details.id = `job-details-${id}`;
+  row.more.setAttribute("aria-controls", row.details.id);
   const head = el("div", "job-head");
-  head.append(row.title, row.tag);
+  head.append(row.title, row.tag, row.more);
   const bar = el("div", "bar");
   row.fill = el("span");
   bar.append(row.fill);
@@ -195,9 +203,123 @@ function createRow(id) {
   row.actions = el("div", "actions");
   const foot = el("div", "job-foot");
   foot.append(row.meta, row.actions);
-  row.el.append(head, row.channel, bar, foot);
+  row.el.append(head, row.channel, bar, foot, row.details);
+  setExpanded(row, false);
   rows.set(id, row);
   return row;
+}
+
+/**
+ * Show or hide a row's format details.
+ * @param {object} row - Row record from {@link createRow}.
+ * @param {boolean} expanded - True to show them.
+ */
+function setExpanded(row, expanded) {
+  row.expanded = expanded;
+  row.details.hidden = !expanded;
+  row.el.classList.toggle("expanded", expanded);
+  row.more.setAttribute("aria-expanded", String(expanded));
+  row.more.title = expanded ? "Hide details" : "Show details";
+  row.more.setAttribute("aria-label", row.more.title);
+  if (expanded && row.job) renderDetails(row, row.job);
+}
+
+/**
+ * The output container a job saves, as the format tag names it.
+ * @param {object} options - Job options.
+ * @returns {string} "MP4", "MKV", "MP3" or "M4A".
+ */
+function outputContainer(options) {
+  if (options.kind === "audio") return String(options.audio_format || "").toUpperCase();
+  return Number(options.max_size_mb) > 0 ? "MP4" : String(options.container || "").toUpperCase();
+}
+
+/**
+ * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the
+ * format id and size, a size-limited job's re-encode, the clip and what gets embedded.
+ * @param {object} job - Job from the backend.
+ * @returns {Array<Array<string>>} Label, text and an optional tooltip per line.
+ */
+function detailLines(job) {
+  const lines = [];
+  const options = job.options || {};
+  const f = job.format;
+  if (f && typeof f === "object") {
+    const video = format.codecName(f.vcodec);
+    if (video) {
+      const parts = [video];
+      if (f.width && f.height) parts.push(`${f.width}×${f.height}`);
+      if (f.fps) parts.push(`${Math.round(f.fps * 100) / 100} fps`);
+      if (f.dynamic_range && f.dynamic_range !== "SDR") parts.push(f.dynamic_range);
+      const rate = format.bitrate(f.vbr);
+      if (rate) parts.push(rate);
+      lines.push(["Video", parts.join(" · "), f.vcodec]);
+    }
+    const audio = format.codecName(f.acodec);
+    if (audio) {
+      const parts = [audio];
+      if (f.asr) parts.push(`${Math.round(f.asr / 100) / 10} kHz`);
+      const layout = format.channels(f.audio_channels);
+      if (layout) parts.push(layout);
+      const rate = format.bitrate(f.abr);
+      if (rate) parts.push(rate);
+      lines.push(["Audio", parts.join(" · "), f.acodec]);
+    }
+    // The streams' own container, then the file's when the merge or conversion changes it
+    const ext = String(f.ext || "").toUpperCase();
+    const out = outputContainer(options);
+    const parts = [];
+    if (f.format_id) parts.push(f.format_id);
+    if (ext) parts.push(out && ext !== out ? `${ext} > ${out}` : ext);
+    const size = f.filesize > 0 ? format.bytes(f.filesize) : "";
+    if (size) parts.push(f.size_approx ? `~${size}` : size);
+    if (parts.length) lines.push(["Format", parts.join(" · "), "yt-dlp format id, then the source container and size before any conversion"]);
+  } else if (f === undefined) {
+    // A helper older than 2.12.0 sends no format field at all
+    lines.push(["Format", "Update the helper to see format details"]);
+  } else {
+    lines.push(["Format", FINISHED.has(job.status) ? "Not known" : "Not picked yet"]);
+  }
+
+  const c = job.converted;
+  if (c && typeof c === "object") {
+    const parts = [c.codec === "av1" ? "AV1" : "H.264"];
+    if (c.height) parts.push(`${c.height}p`);
+    if (c.fps) parts.push(`up to ${Math.round(c.fps * 100) / 100} fps`);
+    const videoRate = format.bitrate(c.video_kbps);
+    if (videoRate) parts.push(`${videoRate} video`);
+    const audioRate = format.bitrate(c.audio_kbps);
+    if (audioRate) parts.push(`${audioRate} audio`);
+    lines.push(["Converted", parts.join(" · "), c.encoder ? `Encoded with ${c.encoder}` : ""]);
+  }
+
+  const start = Number(options.clip_start) || 0;
+  const end = Number(options.clip_end) || 0;
+  if (start > 0 || end > 0) lines.push(["Clip", `${format.clock(start)}-${end > 0 ? format.clock(end) : "end"}`]);
+
+  const embedded = constants.METADATA.filter(({key}) => options[key] === true && !constants.metadataBlocked(key, options));
+  lines.push(["Embeds", embedded.length ? embedded.map(({label}) => label).join(", ") : "Nothing"]);
+  return lines;
+}
+
+/**
+ * Fill a row's details, rebuilding them only when their text changed, since the job list
+ * refreshes every second.
+ * @param {object} row - Row record from {@link createRow}.
+ * @param {object} job - Job from the backend.
+ */
+function renderDetails(row, job) {
+  const lines = detailLines(job);
+  const key = JSON.stringify(lines);
+  if (row.detailsKey === key) return;
+  row.detailsKey = key;
+  row.details.replaceChildren(
+    ...lines.flatMap(([label, text, tip]) => {
+      const value = el("dd", "", text);
+      if (tip) value.title = tip;
+      return [el("dt", "", label), value];
+    }),
+  );
 }
 
 /**
@@ -243,6 +365,8 @@ function updateRow(row, job) {
   }
   row.channel.textContent = channel;
   row.channel.title = channel;
+  row.job = job;
+  if (row.expanded) renderDetails(row, job);
   row.tag.textContent = formatTag(job.options);
   row.el.dataset.status = job.status;
   const pct = job.status === "complete" ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));

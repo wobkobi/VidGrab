@@ -29,6 +29,10 @@
             choices apply when you switch it to Audio.
           </p>
           <div class="grid">
+            <label
+              >Preset <select id="preset" name="preset"></select>
+              <span class="hint">Sets everything below; changing any of it shows Custom.</span>
+            </label>
             <label>Type <select id="kind" name="kind"></select></label>
             <label>Quality <select id="quality" name="quality"></select></label>
             <label>Codec <select id="codec" name="codec"></select></label>
@@ -46,6 +50,15 @@
             fit when no stream is small enough (slower, lower quality).
           </p>
           <p class="hint callout warn" id="ffmpeg-hint" hidden></p>
+          <fieldset class="metadata">
+            <legend>Metadata</legend>
+            <p class="hint">
+              What gets embedded in the file. The panel starts from this and can change it per video. Each one needs
+              ffmpeg, as does the stream summary every file gets in its comment. A max size skips the thumbnail and subtitles, a clip skips chapters and subtitles, and audio skips
+              subtitles.
+            </p>
+            <div class="metadata-checks" id="metadata-checks"></div>
+          </fieldset>
         </section>
 
         <section class="card">

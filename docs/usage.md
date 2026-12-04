@@ -8,7 +8,7 @@ A split button sits next to Like (on Shorts, in the action bar).
 
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
-- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size and clip times. **Save as default** changes what the main button does.
+- **Otherwise the arrow** opens the panel: a [preset](#presets), Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times and metadata. **Save as default** changes what the main button does.
 - **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
 The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
@@ -35,6 +35,34 @@ On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:
 - Clips combine with **Max size**, which then only has to fit the clip. That is the easy way to get a sharp Discord upload out of a long video.
 - A clip is never saved as a default.
 
+## Presets
+
+The **Preset** at the top of the panel sets the whole download in one go:
+
+| Preset | Download | Embeds |
+|---|---|---|
+| **Standard** | Video, best quality, any codec, MP4 | Nothing extra |
+| **Movie** | Video, best quality, any codec, MKV | Tags, thumbnail, chapters, subtitles |
+| **Music / podcast** | Audio, MP3 320 kbps | Tags, thumbnail, chapters |
+| **Video podcast** | Video, 1080p, H.264, MP4 | Tags, thumbnail, chapters, subtitles |
+| **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
+| **Phone** | Video, 1080p, H.264, MP4 | Tags, thumbnail |
+
+Changing anything by hand switches it to **Custom**. Standard is what a fresh install downloads; pick another as your default in [Options](options.md) or with **Save as default**.
+
+## Metadata
+
+The panel's **Metadata** section chooses what is embedded in the file besides the video and sound. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
+
+Every file also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
+
+- **Tags**: title, channel (as artist), upload date, description and video URL.
+- **Thumbnail**: the video's thumbnail as cover art.
+- **Chapters**: the video's chapter markers, when it has them.
+- **Subtitles**: every subtitle language the uploader added. YouTube's automatic captions are not included. YouTube sometimes refuses a burst of subtitle requests, which fails the download; retry it, or untick Subtitles.
+
+Some choices can't apply, so the panel greys them out: a max size skips the thumbnail and subtitles (the re-encode keeps one video and one audio stream), a clip skips chapters and subtitles (their times would count from the start of the whole video), and audio skips subtitles. Every choice needs ffmpeg.
+
 ## Size limit
 
 Set **Max size** in the panel (presets from 10 MB to 1 GB, including 20 MB for Discord, or any custom size). The video is saved as an MP4 that fits, named `Title (20 MB).mp4` so it never replaces a normal download of the same video.
@@ -56,6 +84,7 @@ Click the toolbar icon for:
 - Helper status, ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out.
 - Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
 - Pause, resume, cancel and retry. Finished jobs have **Open** and **Show in folder**.
+- The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the format id and size. It also shows what a Max size download was converted to, the clip, and what was embedded.
 - **Clear finished** removes finished jobs from the list (the files stay). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
 
 The queue lives in memory only, so it is empty after the helper restarts.
@@ -70,6 +99,6 @@ One per finished or failed single video, and one summary per playlist when its l
 - **Names**: `Title.ext`. An existing file is never replaced: if the name is taken the download is saved as `Title (2).ext`, `Title (3).ext` and so on.
 - **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. The folder is removed once it is empty.
 - **Names while downloading**: files carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up. The id is dropped once it finishes. A file of the old `Title [id].ext` form already in the folder counts as downloaded and keeps its name.
-- **Tags**: every file gets the title, channel (as artist), upload date, description and video URL. Video files also get a stream summary such as `1920x1080, 30 fps, avc1.640028` in the comment tag, which Explorer shows under Properties > Details.
+- **Metadata**: the stream summary, plus only what you ticked (see [Metadata](#metadata)).
 
 See also [Options](options.md) and [Troubleshooting](troubleshooting.md).

@@ -66,4 +66,4 @@ jobs:
 
       # Default rules, the same ones AMO applies to a listed submission
       - name: Lint
-        run: npx --yes web-ext@10.8.0 lint -s extension
+        run: npx --yes web-ext@10.9.0 lint -s extension

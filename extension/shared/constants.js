@@ -16,6 +16,11 @@ YTDL.constants = (function () {
       audio_bitrate: "192",
       // Target file size in MB for video (0 = no limit); see MAX_SIZES
       max_size_mb: 0,
+      // What gets embedded besides the streams; see METADATA
+      embed_tags: false,
+      embed_thumbnail: false,
+      embed_chapters: false,
+      embed_subs: false,
     }),
     concurrency: 2,
     fragments: 4,
@@ -139,11 +144,11 @@ YTDL.constants = (function () {
   const HELPER_MISSING_ERROR = "VidGrab helper not installed";
   const HELPER_MISSING_DETAIL = "Download the VidGrab helper and run it once";
 
-  // Oldest helper this add-on fully works with (2.6.0 added the channel name on each job). Raise
-  // it when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
-  // version: every release rebuilds the helper, so that would ask for a reinstall on every
-  // add-on-only patch.
-  const MIN_HELPER_VERSION = "2.6.0";
+  // Oldest helper this add-on fully works with (2.12.0 added the per-download metadata choices
+  // and each job's picked format). Raise it when the add-on starts relying on something a newer
+  // helper adds. It isn't the add-on's own version: every release rebuilds the helper, so that
+  // would ask for a reinstall on every add-on-only patch.
+  const MIN_HELPER_VERSION = "2.12.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
@@ -189,6 +194,86 @@ YTDL.constants = (function () {
     if (Number(options.max_size_mb) > 0) return true;
     if (options.quality === "best") return true;
     return Number(options.quality) > 720;
+  }
+
+  // What a download can embed besides its streams, chosen per download in the panel and all off
+  // unless ticked. Each needs ffmpeg; see metadataBlocked for the other limits.
+  const METADATA = Object.freeze([
+    {key: "embed_tags", label: "Tags", title: "Title, channel, upload date, description and link"},
+    {key: "embed_thumbnail", label: "Thumbnail", title: "The video's thumbnail as cover art"},
+    {key: "embed_chapters", label: "Chapters", title: "Chapter markers, when the video has them"},
+    {key: "embed_subs", label: "Subtitles", title: "Every subtitle language the uploader added (not automatic captions)"},
+  ]);
+
+  // The fields a preset sets and compares for each kind; a video preset leaves the audio tab's
+  // choices alone and an audio preset the video tab's
+  const PRESET_FIELDS = Object.freeze({
+    video: ["quality", "codec", "container", "max_size_mb"],
+    audio: ["audio_format", "audio_bitrate"],
+  });
+
+  // Ready-made downloads for the Preset select in the panel and on the options page. Standard is
+  // DEFAULT_SETTINGS.defaults, so a fresh install shows it. Discord's "any" codec is H.264, since
+  // a max size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the
+  // select shows when the choices match no preset.
+  const PRESET_CUSTOM = "custom";
+  const ALL_EMBEDS = ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs"];
+  const DOWNLOAD_PRESETS = Object.freeze([
+    {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: []},
+    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mkv", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "music", label: "Music / podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
+    {value: "video_podcast", label: "Video podcast", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
+    {value: "phone", label: "Phone", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail"]},
+    {value: PRESET_CUSTOM, label: "Custom", options: null, embeds: []},
+  ]);
+
+  /**
+   * The options a preset sets: its kind, that kind's fields and every METADATA key.
+   * @param {string} value - A {@link DOWNLOAD_PRESETS} value.
+   * @returns {object|null} A fresh options object, or null for Custom or an unknown value.
+   */
+  function presetOptions(value) {
+    const preset = DOWNLOAD_PRESETS.find((p) => p.value === value);
+    if (!preset || !preset.options) return null;
+    return {...preset.options, ...Object.fromEntries(METADATA.map(({key}) => [key, preset.embeds.includes(key)]))};
+  }
+
+  /**
+   * Name the preset that options match: the same kind, the same fields for that kind and exactly
+   * the same METADATA ticked.
+   * @param {object} options - Job options or settings defaults.
+   * @returns {string} A {@link DOWNLOAD_PRESETS} value, {@link PRESET_CUSTOM} when none matches.
+   */
+  function downloadPreset(options) {
+    const o = options || {};
+    const match = DOWNLOAD_PRESETS.find((preset) => {
+      const p = preset.options;
+      if (!p || o.kind !== p.kind) return false;
+      if (!PRESET_FIELDS[p.kind].every((field) => String(o[field]) === String(p[field]))) return false;
+      return METADATA.every(({key}) => (o[key] === true) === preset.embeds.includes(key));
+    });
+    return match ? match.value : PRESET_CUSTOM;
+  }
+
+  /**
+   * Say why a metadata choice can't apply to a download, matching the helper's MetadataArgs: a
+   * max size re-encodes to one video and one audio stream, so no thumbnail or subtitles; a
+   * clip's chapters and subtitles would be timed from the whole video's start; an audio file
+   * has nowhere to show subtitles.
+   * @param {string} key - A {@link METADATA} key.
+   * @param {{kind?: string, max_size_mb?: number, clip_start?: number, clip_end?: number}} options - Job options.
+   * @returns {string} The reason, or "" when the choice applies.
+   */
+  function metadataBlocked(key, options) {
+    const o = options || {};
+    const video = o.kind !== "audio";
+    const sized = video && Number(o.max_size_mb) > 0;
+    const clipped = Number(o.clip_start) > 0 || Number(o.clip_end) > 0;
+    if (key === "embed_subs" && !video) return "Video only";
+    if ((key === "embed_subs" || key === "embed_thumbnail") && sized) return "Not with a max size";
+    if ((key === "embed_subs" || key === "embed_chapters") && clipped) return "Not for clips";
+    return "";
   }
 
   /**
@@ -307,6 +392,7 @@ YTDL.constants = (function () {
         audio_format: pickEnum(sd.audio_format, AUDIO_FORMATS, d.defaults.audio_format),
         audio_bitrate: pickEnum(sd.audio_bitrate, AUDIO_BITRATES, d.defaults.audio_bitrate),
         max_size_mb: storedMaxSize(sd.max_size_mb),
+        ...Object.fromEntries(METADATA.map(({key}) => [key, bool(sd[key], d.defaults[key])])),
       },
       concurrency: clampInt(src.concurrency, LIMITS.concurrency, d.concurrency),
       fragments: clampInt(src.fragments, LIMITS.fragments, d.fragments),
@@ -347,6 +433,12 @@ YTDL.constants = (function () {
     MIN_HELPER_VERSION,
     helperOutdated,
     NEEDS_FFMPEG,
+    METADATA,
+    PRESET_CUSTOM,
+    DOWNLOAD_PRESETS,
+    presetOptions,
+    downloadPreset,
+    metadataBlocked,
     parseMaxSize,
     maxSizeChoice,
     maxSizeValue,

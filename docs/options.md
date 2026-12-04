@@ -4,8 +4,10 @@ Open them from the popup's gear button or `about:addons`.
 
 | Setting | Default | Notes |
 |---|---|---|
+| Preset | Standard | Sets the whole default download; see [Presets](usage.md#presets). Changing a field shows Custom |
 | Default download | Video, Best, any codec, MP4 (audio: MP3 192 kbps) | Used by the one-click button |
 | Max size | Off | Video only. Up to 4000 MB, where 1 MB = 1,000,000 bytes |
+| Metadata | None | Tags, thumbnail, chapters and subtitles to embed. The panel starts from it; see [Metadata](usage.md#metadata) |
 | Parallel downloads | 2 | 1 to 5 |
 | Download speed-up | 4 | Fragments fetched at once per download, 1 to 8 |
 | Use Firefox cookies | Off | Passes `--cookies-from-browser firefox` to yt-dlp |
