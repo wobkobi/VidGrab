@@ -522,6 +522,26 @@ html[dark] .yt-dl-panel {
   cursor: pointer;
 }
 
+.yt-dl-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.yt-dl-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+/* Blocked by the max size, clip, tab or a missing ffmpeg; the reason is on hover */
+.yt-dl-check-off {
+  color: var(--yt-dl-text-2);
+  cursor: default;
+}
+
 .yt-dl-muted {
   color: var(--yt-dl-text-2);
 }

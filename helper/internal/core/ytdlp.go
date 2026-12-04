@@ -26,7 +26,17 @@ const (
 	TitlePrefix    = "YTDLP_TITLE "
 	ChannelPrefix  = "YTDLP_CHANNEL "
 	CodecsPrefix   = "YTDLP_CODECS "
+	FormatPrefix   = "YTDLP_FORMAT "
 )
+
+// SubtitleLangs is the --sub-langs pattern EmbedSubs uses: every track the uploader added, minus
+// live chat replays (which yt-dlp lists as a subtitle language). A "-" prefix removes matches.
+const SubtitleLangs = "all,-live_chat"
+
+// formatFields are the format fields the FormatPrefix print picks; yt-dlp leaves out any the
+// format doesn't have.
+const formatFields = "format_id,format_note,ext,vcodec,acodec,width,height,fps,dynamic_range," +
+	"vbr,abr,asr,audio_channels,tbr,filesize,filesize_approx"
 
 // OutputTemplate names downloaded files "Title [id].ext". The id keeps two videos with one
 // title apart while yt-dlp works (and lets cleanup find a job's partial files by "[id]"); the
@@ -84,9 +94,61 @@ func SamePath(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
-// VideoSummaryTemplate is written to the comment tag of video files; "|" fallbacks keep it
-// readable when a field is missing. It must not contain ":" (see BuildArgs).
-const VideoSummaryTemplate = "%(width|?)sx%(height|?)s, %(fps|?)s fps, %(vcodec|unknown)s"
+// VideoSummaryTemplate is the stream summary written to a video's comment tag, such as
+// "1920x1080, 30 fps, avc1.640028, mp4a.40.2"; "|" fallbacks keep it readable when a field is
+// missing. It must not contain ":" (see summaryArgs). VideoSummary writes the same text in Go.
+const VideoSummaryTemplate = "%(width|?)sx%(height|?)s, %(fps|?)s fps, %(vcodec|unknown)s, %(acodec|none)s"
+
+// VideoSummary formats the stream summary like VideoSummaryTemplate, for files the helper
+// changes after yt-dlp wrote the comment (an MP4 whose sound is re-encoded to AAC).
+func VideoSummary(width, height int, fps float64, vcodec, acodec string) string {
+	dim := func(n int) string {
+		if n <= 0 {
+			return "?"
+		}
+		return strconv.Itoa(n)
+	}
+	rate := "?"
+	if fps > 0 {
+		rate = strconv.FormatFloat(fps, 'f', -1, 64)
+	}
+	if vcodec == "" {
+		vcodec = "unknown"
+	}
+	if acodec == "" {
+		acodec = "none"
+	}
+	return dim(width) + "x" + dim(height) + ", " + rate + " fps, " + vcodec + ", " + acodec
+}
+
+// ConvertedSummary is the stream summary of a size-limited re-encode, such as
+// "720p, 30 fps, h264 950 kbps, aac 96 kbps" ("no sound" when audioKbps is 0).
+func ConvertedSummary(height int, fps float64, codec string, videoKbps, audioKbps int) string {
+	parts := []string{strconv.Itoa(height) + "p"}
+	if fps > 0 {
+		parts = append(parts, strconv.FormatFloat(math.Round(fps*100)/100, 'f', -1, 64)+" fps")
+	}
+	parts = append(parts, codec+" "+strconv.Itoa(videoKbps)+" kbps")
+	if audioKbps > 0 {
+		parts = append(parts, "aac "+strconv.Itoa(audioKbps)+" kbps")
+	} else {
+		parts = append(parts, "no sound")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// summaryTemplate is the stream summary for the file opts saves. Audio names the output
+// format, plus the MP3 bitrate it is encoded at (an M4A keeps the source's own), then the
+// source's sample rate and channels, which the conversion keeps.
+func summaryTemplate(opts JobOptions) string {
+	if opts.Kind != "audio" {
+		return VideoSummaryTemplate
+	}
+	if opts.AudioFormat == "mp3" {
+		return "MP3, " + opts.AudioBitrate + " kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
+	}
+	return "M4A, %(abr|?).0f kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
+}
 
 const (
 	// InfoTimeout is how long callers let FetchRawInfo run.
@@ -212,8 +274,8 @@ func CommonFlags(cookies bool, tools Tools) []string {
 // Video sorts by resolution first (capped at the chosen quality) and then by codec, so a codec
 // preference never lowers the resolution. MP4 also prefers AAC audio, so the merge is a plain
 // remux. Without ffmpeg only single-file formats are requested, since nothing could merge them.
-// With ffmpeg every file also gets embedded tags (title, channel, date, description, URL), and
-// videos get a "1920x1080, 30 fps, avc1" summary in the comment tag. fragments is the number of
+// With ffmpeg the file gets its stream summary and the metadata opts asks for (see
+// MetadataArgs). fragments is the number of
 // DASH/HLS fragments fetched concurrently (1-8).
 func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, ffmpeg bool, tools Tools) []string {
 	args := downloadPrefix(outDir, outputTemplate(opts), cookies, fragments, tools)
@@ -246,9 +308,6 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 			args = append(args, "-f", "b")
 		}
 		args = append(args, "-S", strings.Join(sortKeys, ","))
-		if ffmpeg {
-			args = append(args, summaryArgs()...)
-		}
 		if ffmpeg && opts.Container == "mp4" {
 			// The sound's codec, so sound MP4 players handle badly can be re-encoded
 			args = append(args, codecsPrint()...)
@@ -256,10 +315,48 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 	}
 
 	if ffmpeg {
-		// Title, channel (as artist), upload date, description and the video URL
-		args = append(args, "--embed-metadata")
+		args = append(args, MetadataArgs(opts)...)
 	}
 	return append(args, "--", url)
+}
+
+// MetadataArgs returns the flags that embed what opts asks for. Each is a yt-dlp
+// post-processor that needs ffmpeg, so callers add them only when it is there.
+//
+//   - Stream summary: always written to the comment tag (see summaryTemplate). It goes in
+//     through --embed-metadata, so without Tags every other field that writes is blanked:
+//     an empty meta_ field overrides the real one and yt-dlp skips empty values.
+//   - Tags: --embed-metadata writes title, channel (as artist), upload date, description and
+//     URL. It would add chapters too, so --no-embed-chapters keeps that a choice of its own.
+//   - Chapters: left out of a clip, whose chapter times would still count from the start of
+//     the whole video.
+//   - Thumbnail and subtitles: left out of a size-limited video, whose re-encode keeps only
+//     one video and one audio stream (and a cover would eat into the limit). Subtitles are
+//     video only, since an audio file has nowhere to show them, and not for a clip, whose
+//     cues would be off by the clip's start. Only the uploader's own tracks are fetched, not
+//     YouTube's automatic captions, a second apart since YouTube answers a burst of subtitle
+//     requests with 429 (which fails the download).
+func MetadataArgs(opts JobOptions) []string {
+	args := summaryArgs(opts)
+	if !opts.EmbedTags {
+		for _, field := range blankedTags {
+			args = append(args, "--parse-metadata", ":(?P<meta_"+field+">)")
+		}
+	}
+	args = append(args, "--embed-metadata")
+	if !opts.EmbedChapters || opts.Clipped() {
+		args = append(args, "--no-embed-chapters")
+	}
+	if opts.SizeLimited() {
+		return args
+	}
+	if opts.EmbedThumbnail {
+		args = append(args, "--embed-thumbnail")
+	}
+	if opts.EmbedSubs && opts.Kind == "video" && !opts.Clipped() {
+		args = append(args, "--write-subs", "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs")
+	}
+	return args
 }
 
 // WorkTemplate names the file a size-limited job downloads, "Title [id].<tag>.source.<ext>",
@@ -280,13 +377,12 @@ func codecsPrint() []string {
 // BuildFitArgs builds the yt-dlp command for a size-limited video whose streams already fit:
 // format is an exact selector from FitChoice.Selector, merged into MP4 without re-encoding
 // under WorkTemplate. It is never used for a clip, whose size is unknown until it is cut.
-// ffmpeg is required (NeedsFfmpeg), so the file gets the same tags as BuildArgs gives it.
-func BuildFitArgs(url, outDir string, cookies bool, fragments int, tools Tools, tag, format string) []string {
+// ffmpeg is required (NeedsFfmpeg), so the file gets the same metadata as BuildArgs gives it.
+func BuildFitArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag, format string) []string {
 	args := downloadPrefix(outDir, WorkTemplate(tag, JobOptions{}), cookies, fragments, tools)
 	args = append(args, "-f", format, "--merge-output-format", "mp4")
-	args = append(args, summaryArgs()...)
 	args = append(args, codecsPrint()...)
-	args = append(args, "--embed-metadata")
+	args = append(args, MetadataArgs(opts)...)
 	return append(args, "--", url)
 }
 
@@ -294,8 +390,8 @@ func BuildFitArgs(url, outDir string, cookies bool, fragments int, tools Tools, 
 // re-encode: at most height (the shorter side, as -S res measures it), H.264 and AAC preferred
 // so the encoder decodes the cheapest codec (and the download can be kept as it is if it
 // fits), merged into MP4 under WorkTemplate. Only the clip is fetched when opts has one. The
-// stream summary comment is left out because the re-encode changes the resolution it
-// describes.
+// re-encode copies tags and chapters across and replaces the stream summary with its own
+// (ConvertedSummary); a source kept as it is keeps the one yt-dlp wrote.
 func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag string, height int) []string {
 	args := downloadPrefix(outDir, WorkTemplate(tag, opts), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
@@ -304,17 +400,22 @@ func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragment
 		"-S", "res:"+strconv.Itoa(height)+",vcodec:h264,acodec:aac",
 	)
 	args = append(args, codecsPrint()...)
-	args = append(args, "--embed-metadata")
+	args = append(args, MetadataArgs(opts)...)
 	return append(args, "--", url)
 }
 
 // summaryArgs writes a readable stream summary to the comment tag, which Explorer's Details tab
-// shows. before_dl runs after format selection, so width/height/fps/vcodec are known. The
+// shows. before_dl runs after format selection, so the picked format's fields are known. The
 // argument is WHEN:FROM:TO and yt-dlp splits it on ":", so the FROM template must not contain
 // one; the TO regex captures the whole formatted string as meta_comment.
-func summaryArgs() []string {
-	return []string{"--parse-metadata", "before_dl:" + VideoSummaryTemplate + ":(?P<meta_comment>.+)"}
+func summaryArgs(opts JobOptions) []string {
+	return []string{"--parse-metadata", "before_dl:" + summaryTemplate(opts) + ":(?P<meta_comment>.+)"}
 }
+
+// blankedTags are the fields --embed-metadata would write from the video's info, emptied when
+// Tags is off so the stream summary goes in alone. "comment" is left out: the summary sets it.
+var blankedTags = []string{"title", "date", "description", "synopsis", "purl", "artist", "genre",
+	"album", "album_artist", "composer", "track", "show", "episode_id"}
 
 // PartsDirName is the folder inside each output folder that holds yt-dlp's intermediates
 // (.part streams, per-fragment pieces, .ytdl resume state, merge temps), so only finished
@@ -348,6 +449,9 @@ func downloadPrefix(outDir, template string, cookies bool, fragments int, tools 
 		"--print", "before_dl:"+TitlePrefix+"%(title)s",
 		// The channel name, else the uploader; "|" makes a video with neither print nothing, not "NA"
 		"--print", "before_dl:"+ChannelPrefix+"%(channel,uploader|)s",
+		// The format picked, for the popup's details; a merge prints the combined one
+		// ("137+140", with the video's codec and the audio's)
+		"--print", "before_dl:"+FormatPrefix+"%(.{"+formatFields+"})j",
 		"--print", "after_move:"+FilePrefix+"%(filepath)s",
 		"-P", "home:"+escape(outDir),
 		"-P", "temp:"+escape(PartsDir(outDir)),
@@ -798,6 +902,82 @@ type ParseUpdate struct {
 	Title      string
 	Channel    string
 	Filepath   string
+	// Format is the format yt-dlp picked, from the FormatPrefix print; nil on other lines
+	Format *StreamFormat
+}
+
+// StreamFormat is the format yt-dlp picked for a download, as the popup's details show it.
+// A merged download is one format with an id like "137+140", the video stream's codec, size
+// and frame rate and the audio stream's codec and rate. Zero values and empty strings mean
+// yt-dlp did not know; codecs are as yt-dlp names them ("avc1.640028", "opus", "none").
+type StreamFormat struct {
+	FormatID     string  `json:"format_id,omitempty"`
+	FormatNote   string  `json:"format_note,omitempty"`
+	Ext          string  `json:"ext,omitempty"`
+	VCodec       string  `json:"vcodec,omitempty"`
+	ACodec       string  `json:"acodec,omitempty"`
+	Width        int     `json:"width,omitempty"`
+	Height       int     `json:"height,omitempty"`
+	FPS          float64 `json:"fps,omitempty"`
+	DynamicRange string  `json:"dynamic_range,omitempty"`
+	// VBR, ABR and TBR are the video, audio and total bitrates in kbps
+	VBR float64 `json:"vbr,omitempty"`
+	ABR float64 `json:"abr,omitempty"`
+	TBR float64 `json:"tbr,omitempty"`
+	// ASR is the audio sample rate in Hz
+	ASR           int `json:"asr,omitempty"`
+	AudioChannels int `json:"audio_channels,omitempty"`
+	// Filesize is in bytes; SizeApprox is set when it is yt-dlp's estimate from the bitrate
+	Filesize   int64 `json:"filesize,omitempty"`
+	SizeApprox bool  `json:"size_approx,omitempty"`
+}
+
+// parseStreamFormat reads a FormatPrefix payload. Fields of the wrong type (yt-dlp prints null
+// for some unknown values) are skipped rather than failing the whole format; nil means the
+// payload was not a JSON object.
+func parseStreamFormat(payload string) *StreamFormat {
+	var data map[string]any
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
+	if dec.Decode(&data) != nil || data == nil || dec.More() {
+		return nil
+	}
+	text := func(key string) string {
+		s, _ := data[key].(string)
+		if s == "none" && key != "vcodec" && key != "acodec" {
+			return ""
+		}
+		return strings.TrimSpace(s)
+	}
+	number := func(key string) float64 {
+		n, ok := asNumber(data[key])
+		if !ok || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0
+		}
+		return n
+	}
+	f := &StreamFormat{
+		FormatID:      text("format_id"),
+		FormatNote:    text("format_note"),
+		Ext:           text("ext"),
+		VCodec:        text("vcodec"),
+		ACodec:        text("acodec"),
+		Width:         int(number("width")),
+		Height:        int(number("height")),
+		FPS:           number("fps"),
+		DynamicRange:  text("dynamic_range"),
+		VBR:           number("vbr"),
+		ABR:           number("abr"),
+		TBR:           number("tbr"),
+		ASR:           int(number("asr")),
+		AudioChannels: int(number("audio_channels")),
+		Filesize:      int64(number("filesize")),
+	}
+	if f.Filesize == 0 {
+		f.Filesize = int64(number("filesize_approx"))
+		f.SizeApprox = f.Filesize > 0
+	}
+	return f
 }
 
 // HasProgress reports whether the update carries percent, speed or ETA, in which case the job's
@@ -905,6 +1085,12 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 	}
 	if strings.HasPrefix(line, TitlePrefix) {
 		return &ParseUpdate{Title: strings.TrimSpace(line[len(TitlePrefix):])}
+	}
+	if strings.HasPrefix(line, FormatPrefix) {
+		if format := parseStreamFormat(line[len(FormatPrefix):]); format != nil {
+			return &ParseUpdate{Format: format}
+		}
+		return nil
 	}
 	if strings.HasPrefix(line, ChannelPrefix) {
 		if channel := strings.TrimSpace(line[len(ChannelPrefix):]); channel != "" && channel != "NA" {

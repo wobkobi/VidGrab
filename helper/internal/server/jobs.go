@@ -121,6 +121,24 @@ type JobView struct {
 	Detail     *string         `json:"detail"`
 	Options    core.JobOptions `json:"options"`
 	CreatedAt  float64         `json:"created_at"`
+	// Format is the format yt-dlp picked, null until it has picked one
+	Format *core.StreamFormat `json:"format"`
+	// Converted is set once a size-limited job has saved a re-encode, null otherwise
+	Converted *Conversion `json:"converted"`
+}
+
+// Conversion is how a size-limited job re-encoded its download, for the popup's details.
+type Conversion struct {
+	// Codec is core.CodecH264 or core.CodecAV1; Encoder the ffmpeg encoder that wrote it
+	Codec   string `json:"codec"`
+	Encoder string `json:"encoder"`
+	// Height is the shorter side; FPS the frame rate ceiling, which a slower source stays under
+	Height    int     `json:"height"`
+	FPS       float64 `json:"fps"`
+	VideoKbps int     `json:"video_kbps"`
+	// AudioKbps and Channels are 0 for a silent video
+	AudioKbps int `json:"audio_kbps"`
+	Channels  int `json:"channels"`
 }
 
 // job is one download. Empty strings stand for null in the API. url, videoID, outDir, options
@@ -146,6 +164,9 @@ type job struct {
 	errMsg     string
 	detail     string
 	createdAt  float64
+	// format and converted are replaced, never changed in place, so a view can share them
+	format    *core.StreamFormat
+	converted *Conversion
 
 	// Runner bookkeeping, never serialised. running is true from dispatch until the runner
 	// has recorded the outcome; runID numbers each dispatch, and stoppedRun is the run a
@@ -193,6 +214,8 @@ func (j *job) view() JobView {
 		Detail:     optional(j.detail),
 		Options:    j.options,
 		CreatedAt:  j.createdAt,
+		Format:     j.format,
+		Converted:  j.converted,
 	}
 }
 
@@ -714,6 +737,7 @@ func (q *JobQueue) Retry(id string) (JobView, error) {
 	j.percent = 0
 	j.speed, j.eta, j.errMsg, j.detail, j.stage = "", "", "", "", ""
 	j.sized = nil
+	j.format, j.converted = nil, nil
 	view := j.view()
 	q.scheduleLocked()
 	return view, nil
@@ -1056,7 +1080,14 @@ func (q *JobQueue) fixMP4Audio(j *job, runID int, tools core.Tools, path, acodec
 	base := filepath.Base(path)
 	temp := filepath.Join(parts, strings.TrimSuffix(base, filepath.Ext(base))+".audio.mp4")
 	log.Printf("jobs: %s has %s sound in MP4, re-encoding it to AAC %dk", j.videoID, acodec, core.FixAudioKbps(channels))
-	argv := core.MP4AudioFixArgs(core.FfmpegPath(tools), path, temp, channels)
+	// The comment's stream summary names the sound yt-dlp picked, so it is rewritten for AAC
+	var comment string
+	q.mu.Lock()
+	if f := j.format; f != nil {
+		comment = core.VideoSummary(f.Width, f.Height, f.FPS, f.VCodec, "mp4a.40.2")
+	}
+	q.mu.Unlock()
+	argv := core.MP4AudioFixArgs(core.FfmpegPath(tools), path, temp, channels, comment)
 	code, err := q.runProcess(j, runID, argv, func(string) {})
 	if err != nil || code != 0 || q.stopped(j, runID) {
 		log.Printf("jobs: could not re-encode the sound of %s (exit %d, %v), keeping it as it is", j.videoID, code, err)
@@ -1066,7 +1097,16 @@ func (q *JobQueue) fixMP4Audio(j *job, runID int, tools core.Tools, path, acodec
 	if err := os.Rename(temp, path); err != nil {
 		log.Printf("jobs: could not replace %s with its AAC copy: %v", j.videoID, err)
 		removeWithRetry(temp)
+		return kept
 	}
+	// The details show the sound the file now has, not the one yt-dlp picked
+	q.mu.Lock()
+	if j.format != nil {
+		fixed := *j.format
+		fixed.ACodec, fixed.ABR = "mp4a.40.2", float64(core.FixAudioKbps(channels))
+		j.format = &fixed
+	}
+	q.mu.Unlock()
 	return kept
 }
 
@@ -1101,6 +1141,9 @@ func (q *JobQueue) download(j *job, runID int, args []string, parser *core.Outpu
 		}
 		if update.Channel != "" && j.channel == "" {
 			j.channel = update.Channel
+		}
+		if update.Format != nil {
+			j.format = update.Format
 		}
 		if update.Filepath != "" && showFile {
 			j.filepath = update.Filepath

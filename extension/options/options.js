@@ -27,6 +27,7 @@ const SELECT_OPTIONS = {
   audio_format: constants.AUDIO_FORMATS,
   audio_bitrate: constants.AUDIO_BITRATES,
   max_size: constants.MAX_SIZES,
+  preset: constants.DOWNLOAD_PRESETS,
   watchInsertion: constants.WATCH_INSERTIONS,
 };
 
@@ -66,6 +67,71 @@ function populateSelects() {
       select.append(option);
     }
   }
+}
+
+/**
+ * Add a checkbox per {@link constants.METADATA} choice, its description as the hint.
+ */
+function buildMetadataChecks() {
+  const box = document.getElementById("metadata-checks");
+  for (const {key, label, title} of constants.METADATA) {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = key;
+    input.name = key;
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = title;
+    const text = document.createElement("span");
+    text.append(label, hint);
+    const wrap = document.createElement("label");
+    wrap.className = "check";
+    wrap.append(input, text);
+    box.append(wrap);
+  }
+}
+
+/**
+ * The metadata boxes as METADATA keys mapped to booleans.
+ * @returns {object} Current choices.
+ */
+function metadataChoices() {
+  return Object.fromEntries(constants.METADATA.map(({key}) => [key, field(key).checked]));
+}
+
+/**
+ * Put the preset select on the preset the whole default download matches, or Custom. An
+ * invalid custom size counts as no size, which matches no sized preset.
+ */
+function syncPreset() {
+  const options = {max_size_mb: constants.maxSizeValue(field("max_size").value, field("max_size_custom").value) || 0, ...metadataChoices()};
+  for (const key of DEFAULT_FIELDS) options[key] = field(key).value;
+  field("preset").value = constants.downloadPreset(options);
+}
+
+/**
+ * Fill the form's default download from a preset; Custom leaves it as it is.
+ * @param {string} value - A DOWNLOAD_PRESETS value.
+ */
+function applyPreset(value) {
+  const options = constants.presetOptions(value);
+  if (!options) return;
+  // Let the preset's container stand: updateDependentFields would put the one chosen before a
+  // max size back
+  const container = field("container");
+  container.disabled = false;
+  delete container.dataset.chosen;
+  for (const [key, on] of Object.entries(options)) {
+    if (key === "max_size_mb") {
+      field("max_size").value = constants.maxSizeChoice(on);
+      field("max_size_custom").value = "";
+    } else if (key.startsWith("embed_")) {
+      field(key).checked = on;
+    } else {
+      field(key).value = on;
+    }
+  }
+  updateDependentFields();
 }
 
 /**
@@ -113,12 +179,14 @@ function fillForm(settings) {
   const size = settings.defaults.max_size_mb;
   field("max_size").value = constants.maxSizeChoice(size);
   field("max_size_custom").value = field("max_size").value === constants.MAX_SIZE_CUSTOM ? String(size) : "";
+  for (const {key} of constants.METADATA) field(key).checked = settings.defaults[key] === true;
   for (const key of SELECTOR_FIELDS) field(key).value = settings.selectors[key];
   for (const key of Object.keys(NUMBER_FIELDS)) field(key).value = settings[key];
   field("cookies").checked = settings.cookies;
   field("notifications").checked = settings.notifications;
   field("auto_update").checked = settings.auto_update;
   updateDependentFields();
+  syncPreset();
 }
 
 /**
@@ -143,6 +211,7 @@ function readForm() {
     return {error: `Custom max size must be a whole number of MB from ${min} to ${max}.`};
   }
   defaults.max_size_mb = maxSize;
+  Object.assign(defaults, metadataChoices());
   const selectors = {};
   for (const key of SELECTOR_FIELDS) selectors[key] = field(key).value.trim();
   for (const key of ["watchContainer", "shortsBar"]) {
@@ -243,6 +312,8 @@ async function testBackend() {
 form.addEventListener("change", (event) => {
   if (["kind", "quality", "audio_format", "max_size"].includes(event.target.id)) updateDependentFields();
   if (event.target.id === "max_size" && event.target.value === constants.MAX_SIZE_CUSTOM) field("max_size_custom").focus();
+  if (event.target.id === "preset") applyPreset(event.target.value);
+  syncPreset();
   setStatus(saveStatus, "Unsaved changes");
 });
 
@@ -268,5 +339,6 @@ document.getElementById("reset-selectors").addEventListener("click", () => {
 testButton.addEventListener("click", testBackend);
 
 populateSelects();
+buildMetadataChecks();
 document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
 load().then(testBackend);

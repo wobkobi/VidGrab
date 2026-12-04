@@ -190,31 +190,81 @@ func TestWithoutFfmpegRequestsSingleFileFormats(t *testing.T) {
 	}
 }
 
-func TestMetadataEmbeddedWithFfmpeg(t *testing.T) {
-	video := BuildArgs(DefaultJobOptions(), testURL, testOut, false, 4, true, testTools)
-	if !slices.Contains(video, "--embed-metadata") {
-		t.Error("--embed-metadata missing")
+// parsed returns the --parse-metadata arguments in args.
+func parsed(args []string) []string {
+	var out []string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--parse-metadata" {
+			out = append(out, args[i+1])
+		}
 	}
-	summary := valueAfter(t, video, "--parse-metadata")
-	// before_dl runs after format selection, so the chosen stream's fields are filled in
-	const suffix = ":(?P<meta_comment>.+)"
-	if !strings.HasPrefix(summary, "before_dl:") || !strings.HasSuffix(summary, suffix) {
-		t.Errorf("parse-metadata %q", summary)
-	}
-	if strings.Contains(strings.TrimSuffix(strings.TrimPrefix(summary, "before_dl:"), suffix), ":") {
-		t.Errorf("summary template contains ':': %q", summary)
-	}
+	return out
+}
 
-	audio := BuildArgs(options(map[string]string{"kind": "audio"}), testURL, testOut, false, 4, true, testTools)
-	if !slices.Contains(audio, "--embed-metadata") || slices.Contains(audio, "--parse-metadata") {
-		t.Errorf("audio args %v", audio)
+func TestOnlySummaryByDefault(t *testing.T) {
+	video := BuildArgs(DefaultJobOptions(), testURL, testOut, false, 4, true, testTools)
+	for _, flag := range []string{"--embed-chapters", "--embed-thumbnail", "--embed-subs", "--write-subs"} {
+		if slices.Contains(video, flag) {
+			t.Errorf("%s in default args", flag)
+		}
+	}
+	if !slices.Contains(video, "--embed-metadata") || !slices.Contains(video, "--no-embed-chapters") {
+		t.Error("--embed-metadata or --no-embed-chapters missing")
+	}
+	// The summary goes in through --embed-metadata, so every field it would write is blanked
+	got := parsed(video)
+	if len(got) != 1+len(blankedTags) || !slices.Contains(got, ":(?P<meta_title>)") || !slices.Contains(got, ":(?P<meta_artist>)") {
+		t.Errorf("parse-metadata %v", got)
+	}
+}
+
+func TestSummaryPerKind(t *testing.T) {
+	const suffix = ":(?P<meta_comment>.+)"
+	cases := []struct {
+		opts JobOptions
+		want string
+	}{
+		{DefaultJobOptions(), VideoSummaryTemplate},
+		{options(map[string]string{"kind": "audio", "audio_format": "mp3", "audio_bitrate": "320"}),
+			"MP3, 320 kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"},
+		{options(map[string]string{"kind": "audio", "audio_format": "m4a"}), "M4A, %(abr|?).0f kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"},
+	}
+	for _, c := range cases {
+		c.opts.EmbedTags = true
+		args := BuildArgs(c.opts, testURL, testOut, false, 4, true, testTools)
+		// With tags on, only the summary is parsed
+		got := parsed(args)
+		if len(got) != 1 || got[0] != "before_dl:"+c.want+suffix {
+			t.Errorf("%s: parse-metadata %v", c.opts.Kind, got)
+		}
+		// yt-dlp splits the argument on ":", so the template must not contain one
+		if strings.Contains(c.want, ":") {
+			t.Errorf("summary template contains ':': %q", c.want)
+		}
+	}
+}
+
+func TestSummaryText(t *testing.T) {
+	if got := VideoSummary(1920, 1080, 29.97, "avc1.640028", "mp4a.40.2"); got != "1920x1080, 29.97 fps, avc1.640028, mp4a.40.2" {
+		t.Errorf("VideoSummary = %q", got)
+	}
+	if got := VideoSummary(0, 0, 0, "", ""); got != "?x?, ? fps, unknown, none" {
+		t.Errorf("empty VideoSummary = %q", got)
+	}
+	if got := ConvertedSummary(720, 30, CodecH264, 950, 96); got != "720p, 30 fps, h264 950 kbps, aac 96 kbps" {
+		t.Errorf("ConvertedSummary = %q", got)
+	}
+	if got := ConvertedSummary(480, 0, CodecAV1, 300, 0); got != "480p, av1 300 kbps, no sound" {
+		t.Errorf("silent ConvertedSummary = %q", got)
 	}
 }
 
 func TestNoMetadataWithoutFfmpeg(t *testing.T) {
 	for _, opts := range []JobOptions{options(map[string]string{"quality": "720"}), options(map[string]string{"kind": "audio", "audio_format": "m4a"})} {
+		opts.EmbedTags, opts.EmbedThumbnail, opts.EmbedChapters = true, true, true
 		args := BuildArgs(opts, testURL, testOut, false, 4, false, testTools)
-		if slices.Contains(args, "--embed-metadata") || slices.Contains(args, "--parse-metadata") {
+		if slices.Contains(args, "--embed-metadata") || slices.Contains(args, "--parse-metadata") ||
+			slices.Contains(args, "--embed-thumbnail") || slices.Contains(args, "--embed-chapters") {
 			t.Errorf("%+v: metadata flags present", opts)
 		}
 	}
@@ -730,7 +780,7 @@ func TestChildEnvForcesUTF8(t *testing.T) {
 
 func TestSizedDownloadArgs(t *testing.T) {
 	tools := Tools{YtDlp: "yt-dlp"}
-	fit := BuildFitArgs("https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", "133+140")
+	fit := BuildFitArgs(JobOptions{Kind: "video", MaxSizeMB: 10}, "https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", "133+140")
 	source := BuildSourceArgs(DefaultJobOptions(), "https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", 480)
 	for _, args := range [][]string{fit, source} {
 		out := args[slices.Index(args, "-o")+1]
@@ -807,5 +857,71 @@ func TestParserClipProgress(t *testing.T) {
 	unknown := NewOutputParser(1)
 	if u := unknown.Feed("frame=  1 fps=0 time=00:00:01.00 bitrate=N/A"); u != nil {
 		t.Fatalf("no clip length should give no update: %+v", u)
+	}
+}
+
+func TestMetadataArgs(t *testing.T) {
+	// The flags after the summary and any blanked fields
+	flags := func(args []string) []string {
+		var out []string
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--parse-metadata" {
+				i++
+				continue
+			}
+			out = append(out, args[i])
+		}
+		return out
+	}
+	all := func(change func(*JobOptions)) JobOptions {
+		opts := DefaultJobOptions()
+		opts.EmbedTags, opts.EmbedThumbnail, opts.EmbedChapters, opts.EmbedSubs = true, true, true, true
+		change(&opts)
+		return opts
+	}
+	subs := []string{"--write-subs", "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs"}
+	cases := []struct {
+		name string
+		opts JobOptions
+		want []string
+	}{
+		{"none", DefaultJobOptions(), []string{"--embed-metadata", "--no-embed-chapters"}},
+		{"all", all(func(*JobOptions) {}), append([]string{"--embed-metadata", "--embed-thumbnail"}, subs...)},
+		// --embed-metadata embeds chapters unless told not to
+		{"chapters only", func() JobOptions { o := DefaultJobOptions(); o.EmbedChapters = true; return o }(), []string{"--embed-metadata"}},
+		// Audio has nowhere to show subtitles
+		{"audio", all(func(o *JobOptions) { o.Kind = "audio" }), []string{"--embed-metadata", "--embed-thumbnail"}},
+		// A clip's chapters and subtitles would be timed from the whole video's start
+		{"clip", all(func(o *JobOptions) { o.ClipStart = 30 }), []string{"--embed-metadata", "--no-embed-chapters", "--embed-thumbnail"}},
+		// The size-limited re-encode keeps one video and one audio stream
+		{"sized", all(func(o *JobOptions) { o.MaxSizeMB = 10 }), []string{"--embed-metadata"}},
+	}
+	for _, c := range cases {
+		if got := flags(MetadataArgs(c.opts)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestParserReadsFormat(t *testing.T) {
+	p := NewOutputParser(2)
+	update := p.Feed(FormatPrefix + `{"format_id": "401+251", "ext": "mkv", "vcodec": "av01.0.12M.10", "acodec": "opus", ` +
+		`"width": 3840, "height": 2160, "fps": 60, "dynamic_range": "HDR10", "vbr": 17000.5, "abr": 130, "asr": 48000, ` +
+		`"audio_channels": 2, "tbr": 17130.5, "filesize_approx": 1234567, "format_note": null}`)
+	if update == nil || update.Format == nil {
+		t.Fatal("no format update")
+	}
+	want := StreamFormat{FormatID: "401+251", Ext: "mkv", VCodec: "av01.0.12M.10", ACodec: "opus", Width: 3840, Height: 2160,
+		FPS: 60, DynamicRange: "HDR10", VBR: 17000.5, ABR: 130, TBR: 17130.5, ASR: 48000, AudioChannels: 2,
+		Filesize: 1234567, SizeApprox: true}
+	if *update.Format != want {
+		t.Errorf("format %+v", *update.Format)
+	}
+	// An exact size wins over the estimate
+	if f := p.Feed(FormatPrefix + `{"format_id": "18", "filesize": 10, "filesize_approx": 12}`).Format; f.Filesize != 10 || f.SizeApprox {
+		t.Errorf("size %+v", *f)
+	}
+	if p.Feed(FormatPrefix+"not json") != nil {
+		t.Error("bad payload gave an update")
 	}
 }

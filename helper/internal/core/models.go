@@ -72,6 +72,14 @@ type JobOptions struct {
 	// of the video. ClipEnd 0 means the end of the video; both 0 means the whole video.
 	ClipStart int `json:"clip_start"`
 	ClipEnd   int `json:"clip_end"`
+	// What goes into the file besides the streams, chosen per download and all off by default:
+	// EmbedTags writes the title, channel, date, description and URL (plus a stream summary
+	// comment on videos), EmbedThumbnail the thumbnail as cover art, EmbedChapters the chapter
+	// markers and EmbedSubs English subtitles. MetadataArgs says when each one applies.
+	EmbedTags      bool `json:"embed_tags"`
+	EmbedThumbnail bool `json:"embed_thumbnail"`
+	EmbedChapters  bool `json:"embed_chapters"`
+	EmbedSubs      bool `json:"embed_subs"`
 }
 
 // Clipped reports whether the job downloads only part of the video.
@@ -561,6 +569,22 @@ func decodeJobOptions(v *validator, loc []string, raw json.RawMessage) JobOption
 	}
 	if clipOK {
 		checkClipOrder(v, loc, opts)
+	}
+	// null counts as absent (off), like max_size_mb
+	for _, f := range []struct {
+		name   string
+		target *bool
+	}{
+		{"embed_tags", &opts.EmbedTags},
+		{"embed_thumbnail", &opts.EmbedThumbnail},
+		{"embed_chapters", &opts.EmbedChapters},
+		{"embed_subs", &opts.EmbedSubs},
+	} {
+		if raw, present := fields[f.name]; present && !isNull(raw) {
+			if b, ok := decodeBool(v, at(loc, f.name), raw); ok {
+				*f.target = b
+			}
+		}
 	}
 	return opts
 }

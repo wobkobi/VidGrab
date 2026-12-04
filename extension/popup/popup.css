@@ -365,6 +365,61 @@ a.job-title[href]:hover {
   padding: 0 4px;
 }
 
+.job-more {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.job-more:hover {
+  background: var(--surface);
+}
+
+.job-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Same triangle as .group-chevron: pointing right when closed, down when open */
+.job-chevron {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+
+.job.expanded .job-chevron {
+  transform: none;
+}
+
+.job-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 4px 0 0;
+}
+
+.job-details dt {
+  color: var(--text);
+}
+
+.job-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .bar {
   height: 5px;
   margin: 5px 0 3px;
@@ -441,7 +496,8 @@ a.job-title[href]:hover {
 }
 
 .job[data-status="complete"] > .job-head,
-.job[data-status="complete"] > .job-channel {
+.job[data-status="complete"] > .job-channel,
+.job[data-status="complete"] > .job-details {
   grid-column: 1 / -1;
 }
 
