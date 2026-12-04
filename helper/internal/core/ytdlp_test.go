@@ -387,6 +387,49 @@ func TestParserMergeRunIsMonotonic(t *testing.T) {
 	}
 }
 
+// Subtitles download before the streams; counted as streams they pinned the bar at 100
+func TestParserSkipsSubtitleDownloads(t *testing.T) {
+	parser := NewOutputParser(2)
+	var lines []string
+	for _, lang := range []string{"en", "de"} {
+		sub := `C:\D\Film [abc].` + lang + `.vtt`
+		lines = append(lines,
+			`[info] Writing video subtitles to: `+sub,
+			`[download] Destination: `+sub,
+			progress(map[string]any{"status": "downloading", "_percent": 50.0, "speed": 1024, "eta": 1}),
+			progress(map[string]any{"status": "finished", "_percent": 100.0}),
+		)
+	}
+	lines = append(lines,
+		`[download] Destination: C:\D\Film [abc].f401.mp4`,
+		progress(map[string]any{"status": "downloading", "_percent": 50.0, "speed": 2_621_440, "eta": 65}),
+		progress(map[string]any{"status": "finished", "_percent": 100.0}),
+		`[download] Destination: C:\D\Film [abc].f251.webm`,
+		progress(map[string]any{"status": "downloading", "_percent": 50.0}),
+	)
+	updates := make([]*ParseUpdate, len(lines))
+	for i, line := range lines {
+		updates[i] = parser.Feed(line)
+	}
+	for i := range 8 {
+		if updates[i] != nil {
+			t.Errorf("subtitle line %d gave %+v", i, updates[i])
+		}
+	}
+	if percentOf(t, updates[9]) != 45.0 || updates[9].Speed != "2.5 MB/s" {
+		t.Errorf("video stream %+v", updates[9])
+	}
+	if percentOf(t, updates[10]) != 90.0 {
+		t.Errorf("video finished %v", *updates[10].Percent)
+	}
+	if percentOf(t, updates[12]) != 95.0 {
+		t.Errorf("audio stream %v", *updates[12].Percent)
+	}
+	if want := `C:\D\Film [abc].f401.mp4`; parser.Filepath != want {
+		t.Errorf("parser filepath %q, want %q", parser.Filepath, want)
+	}
+}
+
 func TestParserResumedMergeCountsFinishedStream(t *testing.T) {
 	parser := NewOutputParser(2)
 	if got := percentOf(t, parser.Feed(`[download] C:\D\Clip [jNQXAC9IVRw].f137.mp4 has already been downloaded`)); got != 90.0 {
@@ -879,7 +922,7 @@ func TestMetadataArgs(t *testing.T) {
 		change(&opts)
 		return opts
 	}
-	subs := []string{"--write-subs", "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs"}
+	subs := []string{"--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs"}
 	cases := []struct {
 		name string
 		opts JobOptions
@@ -895,12 +938,34 @@ func TestMetadataArgs(t *testing.T) {
 		{"clip", all(func(o *JobOptions) { o.ClipStart = 30 }), []string{"--embed-metadata", "--no-embed-chapters", "--embed-thumbnail"}},
 		// The size-limited re-encode keeps one video and one audio stream
 		{"sized", all(func(o *JobOptions) { o.MaxSizeMB = 10 }), []string{"--embed-metadata"}},
+		// An MKV gets no stream summary, so nothing needs --embed-metadata without Tags
+		{"mkv none", mkv(DefaultJobOptions()), nil},
+		{"mkv chapters only", func() JobOptions { o := mkv(DefaultJobOptions()); o.EmbedChapters = true; return o }(), []string{"--embed-chapters"}},
+		{"mkv all", all(func(o *JobOptions) { o.Container = "mkv" }), append([]string{"--embed-metadata", "--embed-thumbnail"}, subs...)},
+		{"mkv tags no chapters", func() JobOptions { o := mkv(DefaultJobOptions()); o.EmbedTags = true; return o }(), []string{"--embed-metadata", "--no-embed-chapters"}},
 	}
 	for _, c := range cases {
-		if got := flags(MetadataArgs(c.opts)); !slices.Equal(got, c.want) {
+		args := MetadataArgs(c.opts)
+		if got := flags(args); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+		summary := slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "meta_comment") })
+		if want := !strings.HasPrefix(c.name, "mkv"); summary != want {
+			t.Errorf("%s: stream summary %v, want %v", c.name, summary, want)
+		}
 	}
+	// A size-limited video is MP4 whatever Container says, so it keeps the summary
+	sized := mkv(DefaultJobOptions())
+	sized.MaxSizeMB = 10
+	if !slices.ContainsFunc(MetadataArgs(sized), func(a string) bool { return strings.Contains(a, "meta_comment") }) {
+		t.Error("sized MKV lost its stream summary")
+	}
+}
+
+// mkv returns opts saving to MKV.
+func mkv(opts JobOptions) JobOptions {
+	opts.Container = "mkv"
+	return opts
 }
 
 func TestParserReadsFormat(t *testing.T) {

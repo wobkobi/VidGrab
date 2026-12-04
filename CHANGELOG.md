@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.12.1] - 2026-12-04
+
+### Changed
+
+- **Panel:** The Movie preset saves MP4 instead of MKV, so Windows Explorer shows the frame size,
+  frame rate, bitrate and audio details (it reads none of them from MKV). Subtitles go in as
+  MP4 text tracks; MKV is still in the Container select.
+- **Helper:** MKV videos no longer get the stream summary in their comment tag. Explorer shows
+  no stream details for MKV, and the comment is left to Tags (or empty).
+
+### Fixed
+
+- **Helper:** With subtitles embedded, the progress bar no longer sits at 100% while the video
+  is still downloading. Each subtitle file was counted as one of the video's streams.
+- **Helper:** Embedded subtitles no longer also leave a .vtt file per language beside the video.
+
 ## [2.12.0] - 2026-12-04
 
 ### Added
