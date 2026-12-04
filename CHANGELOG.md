@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.13.1] - 2026-12-04
+
+### Fixed
+
+- **Popup:** A download's details no longer list Dubbed audio as embedded when the video had no
+  dubs to add (only YouTube's automatic AI dubs, which are skipped); they say "none found". When
+  dubs are added, the Audio line counts the tracks.
+- **Popup:** The details' Format line is now File, showing just the file type and size, without
+  yt-dlp's format id (such as `401+140-19`).
+
 ## [2.13.0] - 2026-12-04
 
 ### Added

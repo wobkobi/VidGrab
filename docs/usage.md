@@ -85,7 +85,7 @@ Click the toolbar icon for:
 - Helper status, ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out.
 - Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
 - Pause, resume, cancel and retry. Finished jobs have **Open** and **Show in folder**.
-- The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the format id and size. It also shows what a Max size download was converted to, the clip, and what was embedded.
+- The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the file type and size. It also shows what a Max size download was converted to, the clip, and what was embedded.
 - **Clear finished** removes finished jobs from the list (the files stay). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
 
 The queue lives in memory only, so it is empty after the helper restarts.
