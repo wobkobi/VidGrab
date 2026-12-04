@@ -34,6 +34,15 @@ const (
 	InfoCacheTTL = 10 * time.Minute
 	// InfoCacheMax bounds the number of cached /info summaries.
 	InfoCacheMax = 200
+	// VideoCacheTTL is how long a video's full JSON from /info or a job's fetch is kept for its
+	// download to load (see Server.cachedVideo). A download from the panel or the three-dot menu
+	// follows /info within moments, so a few minutes is plenty, and it stays far inside the
+	// InfoMaxAge a download accepts.
+	VideoCacheTTL = 5 * time.Minute
+	// VideoCacheMax bounds the full JSON kept. A YouTube video's is often 0.5-1.5 MB of text
+	// (automatic_captions lists every translated caption track) and several times that once
+	// decoded, so only the last few videos are kept.
+	VideoCacheMax = 3
 	// ExpandTimeout bounds listing a playlist or channel when queueing it, which can take far
 	// longer than the panel's /info call for a large channel.
 	ExpandTimeout = 120 * time.Second
@@ -204,6 +213,19 @@ type cacheEntry struct {
 	summary core.Info
 }
 
+// videoKey names a video's full JSON by the cookies setting it was fetched under, since
+// signing in can change the formats offered.
+type videoKey struct {
+	url     string
+	cookies bool
+}
+
+// videoEntry is a video's full JSON and when its fetch started.
+type videoEntry struct {
+	at  time.Time
+	raw map[string]any
+}
+
 // Server is the HTTP API: the routes share the queue, settings, updater, /info cache and the
 // clock of the last accepted request.
 type Server struct {
@@ -212,8 +234,13 @@ type Server struct {
 	settings *settingsStore
 	handler  http.Handler
 
-	cacheMu sync.Mutex
-	cache   map[cacheKey]cacheEntry
+	// cacheMu guards both caches: the /info summaries and the full JSON of the last few videos.
+	// cacheGen counts clearInfoCache calls, so a fetch that started before one (an update of
+	// yt-dlp) is not stored after it.
+	cacheMu  sync.Mutex
+	cache    map[cacheKey]cacheEntry
+	videos   map[videoKey]videoEntry
+	cacheGen uint64
 
 	// lastRequest is nanoseconds since base (a monotonic reading) of the last request that
 	// passed the guard
@@ -236,13 +263,14 @@ type Server struct {
 //
 // It also wires cfg.Updater to the queue: Busy reports running downloads, and Install is
 // wrapped so queued jobs cannot start while yt-dlp is replaced (the automatic update included)
-// and the /info cache is cleared after a successful update. Install refuses with
+// and the /info caches are cleared after a successful update. Install refuses with
 // system.ErrUpdateBusy when a download started between Busy's check and the hold.
 func New(cfg Config) *Server {
 	s := &Server{
 		cfg:      cfg,
 		settings: newSettingsStore(cfg.SettingsPath),
 		cache:    map[cacheKey]cacheEntry{},
+		videos:   map[videoKey]videoEntry{},
 		base:     time.Now(),
 		stopped:  make(chan struct{}),
 	}
@@ -294,14 +322,27 @@ func New(cfg Config) *Server {
 			return s.cfg.FetchInfo(ctx, parsed.Canonical, true, core.FormatItems(items), s.settings.get().Cookies)
 		},
 		TitleLookup: s.cachedTitle,
-		// The /info cache keeps only summaries, without the per-format sizes a size-limited
-		// job needs, so those jobs always fetch the full JSON
-		VideoInfo: func(ctx context.Context, canonical string) (map[string]any, error) {
+		// The full JSON /info or an earlier job fetched for the video in the last few minutes
+		// answers without yt-dlp; a fetch here is kept the same way, for the next job of the
+		// same video
+		VideoInfo: func(ctx context.Context, canonical string, cookies bool) (map[string]any, time.Time, error) {
+			if raw, at, ok := s.cachedVideo(canonical, cookies); ok {
+				return raw, at, nil
+			}
 			ctx, cancel := context.WithTimeout(ctx, core.InfoTimeout)
 			defer cancel()
-			return s.cfg.FetchInfo(ctx, canonical, false, "", s.settings.get().Cookies)
+			// The format URLs' lifetime counts from the extraction, so the age runs from the
+			// start of the fetch
+			at, gen := time.Now(), s.generation()
+			raw, err := s.cfg.FetchInfo(ctx, canonical, false, "", cookies)
+			if err != nil {
+				return nil, time.Time{}, err
+			}
+			s.rememberVideo(canonical, cookies, raw, at, gen)
+			return raw, at, nil
 		},
-		Encoder: cfg.Encoder,
+		CachedVideoInfo: s.cachedVideo,
+		Encoder:         cfg.Encoder,
 	})
 
 	updater := cfg.Updater
@@ -387,9 +428,15 @@ func (s *Server) info(ctx context.Context, parsed core.ParsedUrl) (core.Info, er
 	if list {
 		items = core.FormatItems([]core.ItemRange{{Start: 1, End: limit + 1}})
 	}
+	at, gen := time.Now(), s.generation()
 	raw, err := s.cfg.FetchInfo(ctx, parsed.Canonical, list, items, cookies)
 	if err != nil {
 		return core.Info{}, err
+	}
+	// A video's JSON is the same -J a job fetches, so its download can load it rather than
+	// extract the video a second time
+	if !list {
+		s.rememberVideo(parsed.Canonical, cookies, raw, at, gen)
 	}
 	summary := core.SummariseInfo(raw, parsed.Kind)
 	// Count the raw entries: the summary drops malformed ones, which still took a place
@@ -399,10 +446,13 @@ func (s *Server) info(ctx context.Context, parsed core.ParsedUrl) (core.Info, er
 	}
 	now := time.Now()
 	s.cacheMu.Lock()
-	if len(s.cache) >= InfoCacheMax {
-		s.evictLocked(now)
+	// A summary fetched by the yt-dlp an update replaced meanwhile is answered but not kept
+	if gen == s.cacheGen {
+		if len(s.cache) >= InfoCacheMax {
+			s.evictLocked(now)
+		}
+		s.cache[key] = cacheEntry{at: now, summary: summary}
 	}
-	s.cache[key] = cacheEntry{at: now, summary: summary}
 	s.cacheMu.Unlock()
 	return summary, nil
 }
@@ -439,21 +489,85 @@ func (s *Server) evictLocked(now time.Time) {
 	}
 }
 
-// cachedTitle returns a video title already known from /info, without calling yt-dlp.
+// cachedTitle returns a video title already known from /info or a job's fetch of the full
+// JSON, without calling yt-dlp.
 func (s *Server) cachedTitle(canonical string) string {
+	settings := s.settings.get()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	hit, ok := s.cache[keyFor(canonical, s.settings.get())]
-	if !ok {
-		return ""
+	if hit, ok := s.cache[keyFor(canonical, settings)]; ok {
+		if title, _ := hit.summary.Title.(string); title != "" {
+			return title
+		}
 	}
-	title, _ := hit.summary.Title.(string)
+	s.dropOldVideosLocked(time.Now())
+	title, _ := s.videos[videoKey{canonical, settings.Cookies}].raw["title"].(string)
 	return title
+}
+
+// generation returns the cache generation a fetch starting now belongs to (see cacheGen).
+func (s *Server) generation() uint64 {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	return s.cacheGen
+}
+
+// cachedVideo returns a video's full JSON and when its fetch started, while it is younger
+// than VideoCacheTTL, fetched under the given cookies setting. The map is shared and must not
+// be changed.
+func (s *Server) cachedVideo(canonical string, cookies bool) (map[string]any, time.Time, bool) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.dropOldVideosLocked(time.Now())
+	hit, ok := s.videos[videoKey{canonical, cookies}]
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	return hit.raw, hit.at, true
+}
+
+// rememberVideo keeps a video's full JSON, fetched from at, for cachedVideo. A fetch from an
+// older generation than the cache's (one that started before clearInfoCache) is dropped.
+// Past VideoCacheMax the oldest entry makes room.
+func (s *Server) rememberVideo(canonical string, cookies bool, raw map[string]any, at time.Time, gen uint64) {
+	key := videoKey{canonical, cookies}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if gen != s.cacheGen {
+		return
+	}
+	s.dropOldVideosLocked(time.Now())
+	if _, ok := s.videos[key]; !ok && len(s.videos) >= VideoCacheMax {
+		var oldestKey videoKey
+		var oldest time.Time
+		first := true
+		for k, e := range s.videos {
+			if first || e.at.Before(oldest) {
+				oldestKey, oldest, first = k, e.at, false
+			}
+		}
+		delete(s.videos, oldestKey)
+	}
+	s.videos[key] = videoEntry{at: at, raw: raw}
+}
+
+// dropOldVideosLocked forgets the full JSON older than VideoCacheTTL, so it is not held in
+// memory past its use. Every read and write of the cache calls it, and the panel and the
+// queue read it often, so an expired entry rarely outlives its TTL by much. The caller holds
+// cacheMu.
+func (s *Server) dropOldVideosLocked(now time.Time) {
+	for k, e := range s.videos {
+		if now.Sub(e.at) >= VideoCacheTTL {
+			delete(s.videos, k)
+		}
+	}
 }
 
 func (s *Server) clearInfoCache() {
 	s.cacheMu.Lock()
 	s.cache = map[cacheKey]cacheEntry{}
+	s.videos = map[videoKey]videoEntry{}
+	s.cacheGen++
 	s.cacheMu.Unlock()
 }
 

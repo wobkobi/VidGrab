@@ -1612,7 +1612,9 @@ func TestSweepStaleParts(t *testing.T) {
 func TestDubsListFailureWarns(t *testing.T) {
 	starter := &fakeStarter{factory: func() *fakeProc { return newFakeProc(nil, 0, false) }}
 	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
-		c.VideoInfo = func(context.Context, string) (map[string]any, error) { return nil, errors.New("HTTP Error 429") }
+		c.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+			return nil, time.Time{}, errors.New("HTTP Error 429")
+		}
 	})
 	opts := defaults()
 	opts.EmbedDubs = true
@@ -1662,5 +1664,321 @@ func TestUnwritableFolderError(t *testing.T) {
 	job := snapshot(t, q, id)
 	if str(job.Error) != "Can't write to "+dir || job.Detail == nil {
 		t.Fatalf("error %q detail %q", str(job.Error), str(job.Detail))
+	}
+}
+
+// Loaded video info
+
+// loadableRaw is a video's -J JSON as far as the queue looks at it: enough for
+// core.LoadableInfo.
+func loadableRaw() map[string]any {
+	return map[string]any{"id": videos[0], "title": "Clip", "live_status": "not_live",
+		"formats": []any{map[string]any{"format_id": "18", "url": "https://example.com/videoplayback?expire=1"}}}
+}
+
+// withChildTemp points the children's temp folder, where loaded info files go, at a test
+// folder until the test ends; without one a download never loads info.
+func withChildTemp(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	core.SetChildTempDir(dir)
+	t.Cleanup(func() { core.SetChildTempDir("") })
+	return dir
+}
+
+// withCachedInfo makes CachedVideoInfo answer raw, fetched at at; a nil raw is not cached.
+func withCachedInfo(raw map[string]any, at time.Time) queueOpt {
+	return func(c *QueueConfig) {
+		c.CachedVideoInfo = func(string, bool) (map[string]any, time.Time, bool) { return raw, at, raw != nil }
+	}
+}
+
+func TestDownloadLoadsFreshInfoAndRemovesItsFile(t *testing.T) {
+	for _, end := range []string{StatusComplete, StatusError, StatusCancelled} {
+		t.Run(end, func(t *testing.T) {
+			temp := withChildTemp(t)
+			starter := newBlockingStarter()
+			q := makeQueue(t, t.TempDir(), starter, withCachedInfo(loadableRaw(), time.Now()))
+			id := create(t, q, watchURL(videos[0]), defaults())
+			waitFor(t, func() bool { return starter.count() == 1 })
+			proc := starter.proc(0)
+			path := proc.argAfter("--load-info-json")
+			if filepath.Dir(path) != temp || slices.Contains(proc.args, watchURL(videos[0])) || slices.Contains(proc.args, "--") {
+				t.Fatalf("args %v", proc.args)
+			}
+			// The rest of the command is the URL download's
+			if proc.argAfter("-f") != "bv*+ba/b" || proc.argAfter("--concurrent-fragments") != "4" {
+				t.Fatalf("args %v", proc.args)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]any
+			if err := json.Unmarshal(data, &saved); err != nil || saved["title"] != "Clip" || saved["id"] != videos[0] {
+				t.Fatalf("saved %s (%v)", data, err)
+			}
+			switch end {
+			case StatusComplete:
+				proc.finish(0)
+			case StatusError:
+				proc.emit("ERROR: [youtube] " + videos[0] + ": Video unavailable")
+				proc.finish(1)
+			case StatusCancelled:
+				if _, err := q.Cancel(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitFor(t, func() bool { return status(t, q, id) == end && q.WaitIdle(0) })
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("info file left behind (%v)", err)
+			}
+			if starter.count() != 1 {
+				t.Fatalf("%d runs, want 1", starter.count())
+			}
+		})
+	}
+}
+
+func TestDownloadUsesURLWithoutFreshInfo(t *testing.T) {
+	live := loadableRaw()
+	live["live_status"] = "is_live"
+	for name, opt := range map[string]queueOpt{
+		"nothing cached": withCachedInfo(nil, time.Now()),
+		"no cache":       func(*QueueConfig) {},
+		"too old":        withCachedInfo(loadableRaw(), time.Now().Add(-InfoMaxAge-time.Minute)),
+		"unknown age":    withCachedInfo(loadableRaw(), time.Time{}),
+		"live":           withCachedInfo(live, time.Now()),
+		"no temp folder": withCachedInfo(loadableRaw(), time.Now()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "no temp folder" {
+				withChildTemp(t)
+			}
+			starter := &fakeStarter{factory: finishedProc(nil)}
+			q := makeQueue(t, t.TempDir(), starter, opt)
+			id := create(t, q, watchURL(videos[0]), defaults())
+			waitFor(t, func() bool { return status(t, q, id) == StatusComplete })
+			if args := starter.proc(0).args; last(args) != watchURL(videos[0]) || slices.Contains(args, "--load-info-json") {
+				t.Fatalf("args %v", args)
+			}
+		})
+	}
+}
+
+func TestFetchedInfoIsLoadedOnce(t *testing.T) {
+	// The ask policy fetches an unknown title, and the dubs and the download use that same fetch
+	withChildTemp(t)
+	var fetches atomic.Int32
+	starter := &fakeStarter{factory: finishedProc(nil)}
+	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
+		c.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+			fetches.Add(1)
+			return loadableRaw(), time.Now(), nil
+		}
+	})
+	opts := defaults()
+	opts.FileExists = core.FileExistsAsk
+	opts.EmbedDubs = true
+	id := create(t, q, watchURL(videos[0]), opts)
+	waitFor(t, func() bool { return status(t, q, id) == StatusComplete })
+	if args := starter.proc(0).args; fetches.Load() != 1 || slices.Contains(args, watchURL(videos[0])) || !slices.Contains(args, "--load-info-json") {
+		t.Fatalf("%d fetches, args %v", fetches.Load(), args)
+	}
+}
+
+func TestExpiredLoadedInfoFallsBackToURL(t *testing.T) {
+	const forbidden = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+	progress := `YTDLP_PROGRESS {"status": "downloading", "_percent": 40.0}`
+	withChildTemp(t)
+	for _, tc := range []struct {
+		name   string
+		lines  []string
+		status string
+		runs   int
+	}{
+		{"403 before progress", []string{forbidden}, StatusComplete, 2},
+		{"410 before progress", []string{"ERROR: unable to download video data: HTTP Error 410: Gone"}, StatusComplete, 2},
+		// A clip is fetched by ffmpeg, whose own output holds the 403
+		{"clip's ffmpeg refused", []string{"[https @ 000001] HTTP error 403 Forbidden",
+			"ERROR: ffmpeg exited with code 4294967287"}, StatusComplete, 2},
+		{"fragments refused", []string{"ERROR: fragment 1 not found, unable to continue"}, StatusComplete, 2},
+		{"403 after progress", []string{progress, forbidden}, StatusError, 1},
+		{"another error", []string{"ERROR: [youtube] " + videos[0] + ": Video unavailable"}, StatusError, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+				if slices.Contains(argv, "--load-info-json") {
+					return newFakeProc(tc.lines, 1, false)
+				}
+				return newFakeProc([]string{"YTDLP_TITLE Clip"}, 0, false)
+			}}
+			q := makeQueue(t, t.TempDir(), starter, withCachedInfo(loadableRaw(), time.Now()))
+			id := create(t, q, watchURL(videos[0]), defaults())
+			waitFor(t, func() bool { return status(t, q, id) == tc.status && q.WaitIdle(0) })
+			if starter.count() != tc.runs {
+				t.Fatalf("%d runs, want %d", starter.count(), tc.runs)
+			}
+			if tc.runs == 2 {
+				if args := starter.proc(1).args; last(args) != watchURL(videos[0]) || slices.Contains(args, "--load-info-json") {
+					t.Fatalf("retry args %v", args)
+				}
+				if job := snapshot(t, q, id); job.Error != nil {
+					t.Fatalf("error %q after the retry", str(job.Error))
+				}
+			}
+			if path := starter.proc(0).argAfter("--load-info-json"); exists(path) {
+				t.Fatalf("info file %s left behind", path)
+			}
+		})
+	}
+}
+
+func TestStoppedLoadedRunIsNotRetried(t *testing.T) {
+	withChildTemp(t)
+	starter := newBlockingStarter()
+	q := makeQueue(t, t.TempDir(), starter, withCachedInfo(loadableRaw(), time.Now()))
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return starter.count() == 1 })
+	starter.proc(0).emit("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+	if _, err := q.Pause(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return q.WaitIdle(0) })
+	if starter.count() != 1 || status(t, q, id) != StatusPaused {
+		t.Fatalf("%d runs, status %s", starter.count(), status(t, q, id))
+	}
+}
+
+func TestResumeLooksUpInfoAgain(t *testing.T) {
+	// Each run asks for the info again, so a resume never loads what an earlier run had
+	withChildTemp(t)
+	var lookups atomic.Int32
+	starter := newBlockingStarter()
+	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
+		c.CachedVideoInfo = func(string, bool) (map[string]any, time.Time, bool) {
+			// Known for the first run only, as if the panel's fetch had since aged out
+			if lookups.Add(1) == 1 {
+				return loadableRaw(), time.Now(), true
+			}
+			return nil, time.Time{}, false
+		}
+	})
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return starter.count() == 1 })
+	if _, err := q.Pause(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return q.WaitIdle(0) })
+	if _, err := q.Resume(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return starter.count() == 2 })
+	first, second := starter.proc(0).args, starter.proc(1).args
+	if !slices.Contains(first, "--load-info-json") || last(second) != watchURL(videos[0]) || slices.Contains(second, "--load-info-json") {
+		t.Fatalf("first %v, resumed %v", first, second)
+	}
+}
+
+func TestExpiredFormat(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  bool
+	}{
+		{[]string{"ERROR: unable to download video data: HTTP Error 403: Forbidden"}, true},
+		{[]string{"ERROR: unable to download video data: HTTP Error 410: Gone"}, true},
+		{[]string{"ERROR: The format URL has expired"}, true},
+		{[]string{"[https @ 0000] HTTP error 403 Forbidden", "ERROR: ffmpeg exited with code 1"}, true},
+		{[]string{"ERROR: fragment 1 not found, unable to continue"}, true},
+		{[]string{"ERROR: Giving up after 10 fragment retries"}, true},
+		{[]string{"ERROR: ffmpeg exited with code 1"}, true},
+		{[]string{"ERROR: [youtube] abc: Video unavailable"}, false},
+		{[]string{"ERROR: unable to download video data: HTTP Error 429: Too Many Requests"}, false},
+		{nil, false},
+	} {
+		parser := core.NewOutputParser(1)
+		for _, line := range tc.lines {
+			parser.Feed(line)
+		}
+		if got := expiredFormat(parser); got != tc.want {
+			t.Errorf("%q: %v, want %v", tc.lines, got, tc.want)
+		}
+	}
+}
+
+func TestLoadedInfoLeavesCookiesOut(t *testing.T) {
+	withChildTemp(t)
+	raw := loadableRaw()
+	raw["cookies"] = "SID=top"
+	raw["formats"] = []any{
+		map[string]any{"format_id": "18", "cookies": "SID=secret; Domain=.youtube.com"},
+		map[string]any{"format_id": "140"},
+	}
+	raw["requested_formats"] = []any{map[string]any{"format_id": "18", "cookies": "SID=secret"}}
+	starter := newBlockingStarter()
+	q := makeQueue(t, t.TempDir(), starter, withCachedInfo(raw, time.Now()))
+	create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return starter.count() == 1 })
+	data, err := os.ReadFile(starter.proc(0).argAfter("--load-info-json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "SID=") || len(saved["formats"].([]any)) != 2 || saved["title"] != "Clip" {
+		t.Fatalf("saved %s", data)
+	}
+	// The cached map is shared, so it keeps its own fields
+	if raw["cookies"] != "SID=top" || raw["formats"].([]any)[0].(map[string]any)["cookies"] == nil {
+		t.Fatal("the cached info was changed")
+	}
+	starter.proc(0).finish(0)
+}
+
+func TestRunUsesOneCookiesSetting(t *testing.T) {
+	// The info is fetched and looked up under the cookies setting the command line uses
+	withChildTemp(t)
+	var mu sync.Mutex
+	var asked []bool
+	starter := &fakeStarter{factory: finishedProc(nil)}
+	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
+		c.Cookies = true
+		c.CachedVideoInfo = func(_ string, cookies bool) (map[string]any, time.Time, bool) {
+			mu.Lock()
+			asked = append(asked, cookies)
+			mu.Unlock()
+			return loadableRaw(), time.Now(), true
+		}
+	})
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, id) == StatusComplete })
+	mu.Lock()
+	defer mu.Unlock()
+	if args := starter.proc(0).args; !slices.Equal(asked, []bool{true}) || !slices.Contains(args, "--cookies-from-browser") {
+		t.Fatalf("asked %v, args %v", asked, args)
+	}
+}
+
+func TestRetryClearsTheLoadedAttemptsDetails(t *testing.T) {
+	// The loaded attempt printed its format and title, then was refused; the retry from the URL
+	// fails before printing anything, so the job must not keep what the loaded attempt said
+	withChildTemp(t)
+	starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+		if slices.Contains(argv, "--load-info-json") {
+			return newFakeProc([]string{
+				"YTDLP_TITLE Loaded title",
+				`YTDLP_FORMAT {"format_id": "18", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a.40.2"}`,
+				"ERROR: unable to download video data: HTTP Error 403: Forbidden",
+			}, 1, false)
+		}
+		return newFakeProc([]string{"ERROR: [youtube] abc: Sign in to confirm you're not a bot"}, 1, false)
+	}}
+	q := makeQueue(t, t.TempDir(), starter, withCachedInfo(loadableRaw(), time.Now()))
+	id := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, id) == StatusError && q.WaitIdle(0) })
+	if job := snapshot(t, q, id); starter.count() != 2 || job.Format != nil || job.Title != nil {
+		t.Fatalf("%d runs, job %+v", starter.count(), job)
 	}
 }
