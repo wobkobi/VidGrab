@@ -21,11 +21,6 @@ const TOKEN_RETRY_MS = 10000;
 const NOTIFICATION_PREFIX = "ytdl-job:";
 const GROUP_NOTIFICATION_PREFIX = "ytdl-group:";
 const WAIT_NOTIFICATION_PREFIX = "ytdl-wait:";
-// One id for the link menu's replies, so a second click replaces the last one
-const QUICK_NOTIFICATION_ID = "ytdl-quick";
-const LINK_MENU_ID = "download-link";
-// Links the link menu item shows on; playlist pages don't match, and videoLink checks the rest
-const VIDEO_LINK_PATTERNS = ["*://*.youtube.com/watch*", "*://youtu.be/*", "*://*.youtube.com/shorts/*", "*://*.youtube.com/live/*", "*://*.youtube.com/embed/*"];
 const NO_TOKEN_ERROR = "Could not get the backend key from the VidGrab helper. Run the helper once and restart Firefox.";
 const FOREIGN_ERROR = "Another program is using the helper's port and is not the VidGrab helper.";
 const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal", "remove", "replace", "skip", "keep"]);
@@ -682,136 +677,6 @@ const HANDLERS = {
   },
 };
 
-// Link menu: one-click downloads started outside a YouTube page's buttons, so a notification is
-// their only reply
-
-// Whether the last quick reply was about the helper, so clicking it opens the download page
-let quickNeedsHelper = false;
-// Canonical URLs of quick downloads still starting, so a second click while the helper starts
-// (up to START_TIMEOUT_MS) doesn't queue the same video twice
-const quickPending = new Set();
-
-/**
- * Show the reply to the link menu, replacing the previous one. Shown whatever the notifications
- * setting says: it answers a click that has no other feedback, where the setting is about
- * downloads finishing.
- * @param {string} title - Notification title.
- * @param {string} message - Notification text.
- * @param {boolean} [helperLink] - Clicking it opens the helper's download page.
- */
-function notifyQuick(title, message, helperLink = false) {
-  quickNeedsHelper = helperLink && Boolean(constants.HELPER_URL);
-  browser.notifications
-    .create(QUICK_NOTIFICATION_ID, {
-      type: "basic",
-      iconUrl: browser.runtime.getURL("icons/icon-96.png"),
-      title,
-      message: quickNeedsHelper ? `${message}\nClick to open the download page.` : message,
-    })
-    .catch((err) => console.warn("[yt-dl] Notification failed:", err));
-}
-
-/**
- * Pick a title out of a link's text. A YouTube thumbnail's link text is mostly overlays such as
- * "12:34" or "Now playing", so the longest line wins, and lines that are only a duration or
- * only the link's own address are left out.
- * @param {unknown} text - The link text from the menu click.
- * @returns {string} The likely title, or "" when nothing fits.
- */
-function linkTitle(text) {
-  if (typeof text !== "string") return "";
-  const lines = text
-    .split(/\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !/^[\d:.\s]+$/.test(line) && !/^(https?:\/\/|www\.|youtu\.be\/|youtube\.com\/)/i.test(line));
-  return lines.reduce((best, line) => (line.length > best.length ? line : best), "").slice(0, 120);
-}
-
-/**
- * Download one video with the saved defaults, through the same path as the watch page's button:
- * {@link HANDLERS}.createJobs adds the file settings and starts the backend when needed. The
- * helper is checked first so a missing or outdated one gets its own short explanation.
- * @param {unknown} href - The tab's URL or the clicked link.
- * @param {string} name - Title to show while the helper hasn't fetched the real one.
- * @param {string} notVideo - Explanation when href isn't a single YouTube video.
- * @returns {Promise<void>} Resolves once the reply has been shown.
- */
-async function quickDownload(href, name, notVideo) {
-  const link = constants.videoLink(href);
-  if (!link) {
-    notifyQuick("Not a YouTube video", notVideo);
-    return;
-  }
-  if (quickPending.has(link.url)) return;
-  quickPending.add(link.url);
-  try {
-    await startQuick(link, name);
-  } finally {
-    quickPending.delete(link.url);
-  }
-}
-
-/**
- * Body of {@link quickDownload}, once the link is known to be a video.
- * @param {{videoId: string, url: string}} link - The video, from videoLink.
- * @param {string} name - Title to show while the helper hasn't fetched the real one.
- * @returns {Promise<void>} Resolves once the reply has been shown.
- */
-async function startQuick(link, name) {
-  // Defaults saved from a panel go straight to storage, so read them fresh
-  await loadSettings();
-  // Starting can take a while; the result replaces this, since it shares the id
-  if (!state.backend.reachable) notifyQuick("VidGrab", "Starting the VidGrab helper...");
-  const backend = state.backend.reachable ? backendSnapshot() : await ensureBackend();
-  if (!backend.reachable) {
-    if (backend.code === constants.HELPER_MISSING) {
-      notifyQuick(backend.error || constants.HELPER_MISSING_ERROR, `${backend.detail || constants.HELPER_MISSING_DETAIL}.`, true);
-    } else {
-      notifyQuick("Could not download", backend.error || api.NOT_RUNNING);
-    }
-    return;
-  }
-  // A helper this old may not take the file settings, so it isn't trusted with a download no one is watching
-  const version = backend.health && backend.health.version;
-  if (constants.helperOutdated(version)) {
-    notifyQuick(`Helper out of date (v${version})`, `Download helper ${constants.MIN_HELPER_VERSION} or newer and run it once.`, true);
-    return;
-  }
-  const res = await HANDLERS.createJobs({url: link.url, options: constants.sendableOptions(settings.defaults)});
-  if (!res.ok) {
-    if (res.code === constants.HELPER_MISSING) notifyQuick(res.error, `${res.detail || constants.HELPER_MISSING_DETAIL}.`, true);
-    else notifyQuick("Could not download", res.error || "The helper refused the download.");
-    return;
-  }
-  const job = res.data.jobs[0];
-  notifyQuick("VidGrab", `Downloading ${(job && job.title) || name || "video"}`);
-}
-
-/**
- * Run {@link quickDownload}, turning an unexpected failure into its notification.
- * @param {unknown} href - The tab's URL or the clicked link.
- * @param {string} name - Title to show while the helper hasn't fetched the real one.
- * @param {string} notVideo - Explanation when href isn't a single YouTube video.
- */
-function startQuickDownload(href, name, notVideo) {
-  quickDownload(href, name, notVideo).catch((err) => {
-    console.error("[yt-dl] Quick download failed:", err);
-    notifyQuick("Could not download", (err && err.message) || "Unexpected error");
-  });
-}
-
-browser.menus.create(
-  {id: LINK_MENU_ID, title: "Download with VidGrab", contexts: ["link"], targetUrlPatterns: VIDEO_LINK_PATTERNS},
-  () => {
-    if (browser.runtime.lastError) console.warn("[yt-dl] Could not add the link menu item:", browser.runtime.lastError.message);
-  },
-);
-
-browser.menus.onClicked.addListener((info) => {
-  if (info.menuItemId !== LINK_MENU_ID) return;
-  startQuickDownload(info.linkUrl, linkTitle(info.linkText), "That link isn't a single YouTube video.");
-});
-
 browser.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== "string" || !Object.hasOwn(HANDLERS, message.type)) return undefined;
   return HANDLERS[message.type](message).catch((err) => {
@@ -828,10 +693,6 @@ browser.notifications.onClicked.addListener((notificationId) => {
   } else if (notificationId.startsWith(GROUP_NOTIFICATION_PREFIX)) {
     const groupId = notificationId.slice(GROUP_NOTIFICATION_PREFIX.length);
     job = state.jobs.find((item) => item.group_id === groupId && item.status === "complete");
-  } else if (notificationId === QUICK_NOTIFICATION_ID) {
-    browser.notifications.clear(notificationId);
-    if (quickNeedsHelper) browser.tabs.create({url: constants.HELPER_URL});
-    return;
   } else if (notificationId.startsWith(WAIT_NOTIFICATION_PREFIX)) {
     // The decision buttons are in the popup; Firefox may refuse to open it from here, and the
     // badge still counts the waiting download
