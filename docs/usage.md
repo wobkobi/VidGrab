@@ -42,7 +42,7 @@ The **Preset** at the top of the panel sets the whole download in one go:
 | Preset | Download | Embeds |
 |---|---|---|
 | **Standard** | Video, best quality, any codec, MP4 | Nothing extra |
-| **Movie** | Video, best quality, any codec, MKV | Tags, thumbnail, chapters, subtitles |
+| **Movie** | Video, best quality, any codec, MP4 | Tags, thumbnail, chapters, subtitles |
 | **Music / podcast** | Audio, MP3 320 kbps | Tags, thumbnail, chapters |
 | **Video podcast** | Video, 1080p, H.264, MP4 | Tags, thumbnail, chapters, subtitles |
 | **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
@@ -54,7 +54,7 @@ Changing anything by hand switches it to **Custom**. Standard is what a fresh in
 
 The panel's **Metadata** section chooses what is embedded in the file besides the video and sound. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
 
-Every file also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
+Every file except an MKV video also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
 
 - **Tags**: title, channel (as artist), upload date, description and video URL.
 - **Thumbnail**: the video's thumbnail as cover art.

@@ -220,7 +220,7 @@ YTDL.constants = (function () {
   const ALL_EMBEDS = ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs"];
   const DOWNLOAD_PRESETS = Object.freeze([
     {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: []},
-    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mkv", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
     {value: "music", label: "Music / podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
     {value: "video_podcast", label: "Video podcast", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
     {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
