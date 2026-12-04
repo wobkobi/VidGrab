@@ -75,11 +75,13 @@ type JobOptions struct {
 	// What goes into the file besides the streams, chosen per download and all off by default:
 	// EmbedTags writes the title, channel, date, description and URL (plus a stream summary
 	// comment on videos), EmbedThumbnail the thumbnail as cover art, EmbedChapters the chapter
-	// markers and EmbedSubs English subtitles. MetadataArgs says when each one applies.
+	// markers, EmbedSubs the uploader's subtitles and EmbedDubs every recorded (not AI) dubbed
+	// audio language as its own track (see DubbedAudio). MetadataArgs says when each one applies.
 	EmbedTags      bool `json:"embed_tags"`
 	EmbedThumbnail bool `json:"embed_thumbnail"`
 	EmbedChapters  bool `json:"embed_chapters"`
 	EmbedSubs      bool `json:"embed_subs"`
+	EmbedDubs      bool `json:"embed_dubs"`
 }
 
 // Clipped reports whether the job downloads only part of the video.
@@ -579,6 +581,7 @@ func decodeJobOptions(v *validator, loc []string, raw json.RawMessage) JobOption
 		{"embed_thumbnail", &opts.EmbedThumbnail},
 		{"embed_chapters", &opts.EmbedChapters},
 		{"embed_subs", &opts.EmbedSubs},
+		{"embed_dubs", &opts.EmbedDubs},
 	} {
 		if raw, present := fields[f.name]; present && !isNull(raw) {
 			if b, ok := decodeBool(v, at(loc, f.name), raw); ok {

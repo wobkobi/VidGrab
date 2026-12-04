@@ -160,9 +160,9 @@ test("helperOutdated flags helpers older than MIN_HELPER_VERSION only", () => {
   assert.equal(constants.helperOutdated("2.3.0"), true);
   assert.equal(constants.helperOutdated("2.5.9"), true);
   assert.equal(constants.helperOutdated(constants.MIN_HELPER_VERSION), false);
-  assert.equal(constants.helperOutdated("2.11.9"), true);
-  assert.equal(constants.helperOutdated("2.12.1"), false);
-  assert.equal(constants.helperOutdated("2.13.0"), false);
+  assert.equal(constants.helperOutdated("2.12.9"), true);
+  assert.equal(constants.helperOutdated("2.13.1"), false);
+  assert.equal(constants.helperOutdated("2.14.0"), false);
   assert.equal(constants.helperOutdated("3.0"), false);
   for (const version of ["dev", "", null, undefined, 2]) assert.equal(constants.helperOutdated(version), false);
 });
@@ -212,6 +212,39 @@ test("metadataBlocked matches what the helper embeds", () => {
   assert.equal(constants.metadataBlocked("embed_subs", {...video, clip_end: 60}), "Not for clips");
   assert.equal(constants.metadataBlocked("embed_tags", {...video, clip_start: 30, max_size_mb: 10}), "");
   assert.equal(constants.metadataBlocked("embed_tags", null), "");
+});
+
+test("metadataBlocked allows dubbed audio on full videos and clips only", () => {
+  const video = {kind: "video", max_size_mb: 0};
+  assert.equal(constants.metadataBlocked("embed_dubs", video), "");
+  assert.equal(constants.metadataBlocked("embed_dubs", {kind: "audio"}), "Video only");
+  assert.equal(constants.metadataBlocked("embed_dubs", {kind: "audio", max_size_mb: 10}), "Video only");
+  assert.equal(constants.metadataBlocked("embed_dubs", {...video, max_size_mb: 10}), "Not with a max size");
+  assert.equal(constants.metadataBlocked("embed_dubs", {...video, clip_start: 30, clip_end: 60}), "");
+  assert.equal(constants.metadataBlocked("embed_dubs", null), "");
+});
+
+test("Movie is the only preset that ticks dubbed audio", () => {
+  const movie = constants.presetOptions("movie");
+  assert.equal(movie.embed_dubs, true);
+  assert.equal(movie.container, "mp4");
+  assert.equal(constants.downloadPreset(movie), "movie");
+  assert.equal(constants.downloadPreset({...movie, embed_dubs: false}), constants.PRESET_CUSTOM);
+  assert.equal(constants.presetOptions("video_podcast").embed_dubs, false);
+  assert.equal(constants.downloadPreset({...constants.presetOptions("video_podcast"), embed_dubs: true}), constants.PRESET_CUSTOM);
+  for (const preset of constants.DOWNLOAD_PRESETS) {
+    if (preset.value === "movie" || !preset.options) continue;
+    assert.equal(constants.presetOptions(preset.value).embed_dubs, false, preset.value);
+  }
+});
+
+test("every metadata choice has a short summary word and a false default", () => {
+  for (const {key, short} of constants.METADATA) {
+    assert.ok(typeof short === "string" && short.length > 0, key);
+    assert.equal(constants.DEFAULT_SETTINGS.defaults[key], false, key);
+  }
+  assert.equal(constants.mergeSettings({defaults: {embed_dubs: true}}).defaults.embed_dubs, true);
+  assert.equal(constants.mergeSettings({defaults: {embed_dubs: "yes"}}).defaults.embed_dubs, false);
 });
 
 test("download presets round-trip and anything else is Custom", () => {

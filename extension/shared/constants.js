@@ -21,6 +21,7 @@ YTDL.constants = (function () {
       embed_thumbnail: false,
       embed_chapters: false,
       embed_subs: false,
+      embed_dubs: false,
     }),
     concurrency: 2,
     fragments: 4,
@@ -144,11 +145,11 @@ YTDL.constants = (function () {
   const HELPER_MISSING_ERROR = "VidGrab helper not installed";
   const HELPER_MISSING_DETAIL = "Download the VidGrab helper and run it once";
 
-  // Oldest helper this add-on fully works with (2.12.0 added the per-download metadata choices
-  // and each job's picked format). Raise it when the add-on starts relying on something a newer
-  // helper adds. It isn't the add-on's own version: every release rebuilds the helper, so that
-  // would ask for a reinstall on every add-on-only patch.
-  const MIN_HELPER_VERSION = "2.12.0";
+  // Oldest helper this add-on fully works with (2.13.0 added the dubbed audio choice). Raise it
+  // when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
+  // version: every release rebuilds the helper, so that would ask for a reinstall on every
+  // add-on-only patch.
+  const MIN_HELPER_VERSION = "2.13.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
@@ -197,12 +198,14 @@ YTDL.constants = (function () {
   }
 
   // What a download can embed besides its streams, chosen per download in the panel and all off
-  // unless ticked. Each needs ffmpeg; see metadataBlocked for the other limits.
+  // unless ticked. Each needs ffmpeg; see metadataBlocked for the other limits. `short` is the
+  // word the panel's Extras summary line uses.
   const METADATA = Object.freeze([
-    {key: "embed_tags", label: "Tags", title: "Title, channel, upload date, description and link"},
-    {key: "embed_thumbnail", label: "Thumbnail", title: "The video's thumbnail as cover art"},
-    {key: "embed_chapters", label: "Chapters", title: "Chapter markers, when the video has them"},
-    {key: "embed_subs", label: "Subtitles", title: "Every subtitle language the uploader added (not automatic captions)"},
+    {key: "embed_tags", label: "Tags", short: "Tags", title: "Title, channel, upload date, description and link"},
+    {key: "embed_thumbnail", label: "Thumbnail", short: "Cover", title: "The video's thumbnail as cover art"},
+    {key: "embed_chapters", label: "Chapters", short: "Chapters", title: "Chapter markers, when the video has them"},
+    {key: "embed_subs", label: "Subtitles", short: "Subs", title: "Every subtitle language the uploader added (not automatic captions)"},
+    {key: "embed_dubs", label: "Dubbed audio", short: "Dubs", title: "Every dubbed language as its own audio track, original first (not AI voices)"},
   ]);
 
   // The fields a preset sets and compares for each kind; a video preset leaves the audio tab's
@@ -220,7 +223,7 @@ YTDL.constants = (function () {
   const ALL_EMBEDS = ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs"];
   const DOWNLOAD_PRESETS = Object.freeze([
     {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: []},
-    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: [...ALL_EMBEDS, "embed_dubs"]},
     {value: "music", label: "Music / podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
     {value: "video_podcast", label: "Video podcast", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
     {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
@@ -258,9 +261,9 @@ YTDL.constants = (function () {
 
   /**
    * Say why a metadata choice can't apply to a download, matching the helper's MetadataArgs: a
-   * max size re-encodes to one video and one audio stream, so no thumbnail or subtitles; a
-   * clip's chapters and subtitles would be timed from the whole video's start; an audio file
-   * has nowhere to show subtitles.
+   * max size re-encodes to one video and one audio stream, so no thumbnail, subtitles or dubbed
+   * tracks; a clip's chapters and subtitles would be timed from the whole video's start; an audio
+   * file has nowhere to show subtitles and holds a single audio track.
    * @param {string} key - A {@link METADATA} key.
    * @param {{kind?: string, max_size_mb?: number, clip_start?: number, clip_end?: number}} options - Job options.
    * @returns {string} The reason, or "" when the choice applies.
@@ -270,8 +273,8 @@ YTDL.constants = (function () {
     const video = o.kind !== "audio";
     const sized = video && Number(o.max_size_mb) > 0;
     const clipped = Number(o.clip_start) > 0 || Number(o.clip_end) > 0;
-    if (key === "embed_subs" && !video) return "Video only";
-    if ((key === "embed_subs" || key === "embed_thumbnail") && sized) return "Not with a max size";
+    if ((key === "embed_subs" || key === "embed_dubs") && !video) return "Video only";
+    if ((key === "embed_subs" || key === "embed_dubs" || key === "embed_thumbnail") && sized) return "Not with a max size";
     if ((key === "embed_subs" || key === "embed_chapters") && clipped) return "Not for clips";
     return "";
   }

@@ -1045,10 +1045,23 @@ func (q *JobQueue) run(j *job, runID int) {
 		q.settle(j, runID, q.runSized(j, runID, tools))
 		return
 	}
+	var dubs []string
+	var sound *core.StreamFormat
+	if ffmpeg && j.options.EmbedDubs && j.options.Kind == "video" {
+		dubs, sound = q.dubbedAudio(j, runID)
+		if q.stopped(j, runID) {
+			return
+		}
+	}
 	q.mu.Lock()
-	args := core.BuildArgs(j.options, j.url, j.outDir, q.cookies, q.fragments, ffmpeg, tools)
+	args := core.BuildArgs(j.options, j.url, j.outDir, q.cookies, q.fragments, ffmpeg, tools, dubs...)
 	q.mu.Unlock()
-	parser := core.NewOutputParser(core.ExpectedStreams(j.options, ffmpeg))
+	streams := core.ExpectedStreams(j.options, ffmpeg)
+	if len(dubs) > 0 {
+		streams = 1 + len(dubs)
+	}
+	parser := core.NewOutputParser(streams)
+	parser.Sound = sound
 	// Without the video's length only a clip with a set end has a known length
 	parser.ClipSeconds, _ = j.options.ClipLength(0)
 	res := q.download(j, runID, args, parser, true)
@@ -1062,6 +1075,44 @@ func (q *JobQueue) run(j *job, runID int) {
 		res = q.finishDownload(j, runID, res.filepath, parser.PreExisting())
 	}
 	q.settle(j, runID, res)
+}
+
+// dubbedAudio fetches the video's formats and returns the audio ids for a download that keeps
+// every recorded dub (core.DubbedAudio) with the original track's details for the popup, or
+// nil when it has none or the fetch fails, so the job falls back to its normal single-track
+// download. Like runSized, the fetch gets its own
+// context that a pause, cancel or shutdown ends at once.
+func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat) {
+	if q.videoInfo == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	q.mu.Lock()
+	if j.stoppedRun == runID {
+		q.mu.Unlock()
+		cancel()
+		return nil, nil
+	}
+	j.cancelRun = cancel
+	container := j.options.Container
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		j.cancelRun = nil
+		q.mu.Unlock()
+		cancel()
+	}()
+	raw, err := q.videoInfo(ctx, j.url)
+	if err != nil {
+		log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
+		return nil, nil
+	}
+	dubs := core.DubbedAudio(raw, container)
+	if len(dubs) == 0 {
+		return nil, nil
+	}
+	log.Printf("jobs: %s keeps %d audio tracks: %s", j.videoID, len(dubs), strings.Join(dubs, ", "))
+	return dubs, core.SoundOf(raw, dubs[0])
 }
 
 // fixMP4Audio re-encodes the sound of the MP4 at path to AAC, copying every other stream, for
