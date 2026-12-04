@@ -65,6 +65,13 @@ const StalePartsAge = 24 * time.Hour
 // maxLineBytes bounds one line of yt-dlp output; anything longer is cut, never buffered.
 const maxLineBytes = 1 << 20
 
+// InfoMaxAge is how old a video's -J JSON may be for its download to load it (see
+// core.LoadInfoArgs) instead of extracting the video again. YouTube's format URLs stop working
+// at their expire= time, about 6 hours after extraction, and a download keeps using them for as
+// long as it runs, so loading only JSON under an hour old leaves 5 hours for the download
+// itself. Older JSON is never loaded: the download extracts from the URL as it would without it.
+const InfoMaxAge = time.Hour
+
 var (
 	// Leftovers of an interrupted download: .part/.ytdl files and per-format intermediates such
 	// as "Title [id].f137.mp4" that only exist until the merge finishes. The classes spell out
@@ -392,9 +399,16 @@ type QueueConfig struct {
 	// TitleLookup returns a video title already known (from /info), or "".
 	TitleLookup func(canonical string) string
 	// VideoInfo returns full (not flat) yt-dlp JSON for one video, which a size-limited job
-	// needs for its formats and duration; nil makes those jobs fail. ctx ends when the job is
-	// paused, cancelled or the queue shuts down.
-	VideoInfo func(ctx context.Context, canonical string) (map[string]any, error)
+	// needs for its formats and duration, and when yt-dlp fetched it; nil makes those jobs
+	// fail. ctx ends when the job is paused, cancelled or the queue shuts down. cookies is the
+	// setting the run's download uses, so the JSON is fetched (or looked up) under the same
+	// one. A download loads JSON younger than InfoMaxAge instead of extracting the video
+	// again; a zero time means the age is unknown, and that JSON is never loaded.
+	VideoInfo func(ctx context.Context, canonical string, cookies bool) (raw map[string]any, fetched time.Time, err error)
+	// CachedVideoInfo returns what VideoInfo would without calling yt-dlp, when that is already
+	// known (from /info), so a download that needs nothing else from it still loads it; ok is
+	// false otherwise. Nil means nothing is cached.
+	CachedVideoInfo func(canonical string, cookies bool) (raw map[string]any, fetched time.Time, ok bool)
 	// Encoder returns the H.264 encoder to re-encode with for an ffmpeg executable; by
 	// default a process-wide core.EncoderProbe. ctx ends like VideoInfo's.
 	Encoder func(ctx context.Context, ffmpeg string) string
@@ -431,7 +445,8 @@ type JobQueue struct {
 	kill         KillFunc
 	fetchInfo    func(string, []core.ItemRange) (map[string]any, error)
 	titleLookup  func(string) string
-	videoInfo    func(context.Context, string) (map[string]any, error)
+	videoInfo    func(context.Context, string, bool) (map[string]any, time.Time, error)
+	cachedVideo  func(string, bool) (map[string]any, time.Time, bool)
 	encoder      func(context.Context, string) string
 	// failedEncoders holds hardware encoders whose real encode failed; they are not used again
 	// while the process lives
@@ -470,6 +485,7 @@ func NewJobQueue(cfg QueueConfig) *JobQueue {
 		fetchInfo:    cfg.FetchInfo,
 		titleLookup:  cfg.TitleLookup,
 		videoInfo:    cfg.VideoInfo,
+		cachedVideo:  cfg.CachedVideoInfo,
 		encoder:      cfg.Encoder,
 
 		failedEncoders: map[string]bool{},
@@ -1339,9 +1355,19 @@ func (q *JobQueue) run(j *job, runID int) {
 	}()
 	ffmpeg := q.ffmpeg()
 	tools := q.tools()
-	raw, done := q.checkExisting(j, runID, ffmpeg)
+	// Read once, so the info fetched or looked up and the download's command line always
+	// agree on cookies even when the setting changes mid-run
+	q.mu.Lock()
+	cookies, fragments := q.cookies, q.fragments
+	q.mu.Unlock()
+	info, done := q.checkExisting(j, runID, ffmpeg, cookies)
 	if done {
 		return
+	}
+	// Details /info already fetched cost nothing here, and loading them spares the download
+	// its own extraction
+	if info == nil {
+		info = q.cachedInfo(j, cookies)
 	}
 	if err := os.MkdirAll(core.PartsDir(j.outDir), 0o755); err != nil {
 		log.Printf("jobs: could not create %s for %s: %v", j.outDir, j.videoID, err)
@@ -1356,15 +1382,21 @@ func (q *JobQueue) run(j *job, runID int) {
 			q.settle(j, runID, outcome{errMsg: errNeedsFfmpeg, detail: needsFfmpegDetail})
 			return
 		}
-		q.settle(j, runID, q.runSized(j, runID, tools, raw))
+		q.settle(j, runID, q.runSized(j, runID, tools, info, cookies, fragments))
 		return
 	}
 	var dubs []string
 	var sound *core.StreamFormat
 	var dubsCodec string
 	if ffmpeg && j.options.EmbedDubs && j.options.Kind == "video" {
+		if info == nil {
+			info = q.dubsInfo(j, runID, cookies)
+		}
+		// langs stays nil when the fetch failed, since the video's dubs are then unknown
 		var langs []string
-		dubs, sound, dubsCodec, langs = q.dubbedAudio(j, runID, raw)
+		if info != nil {
+			dubs, sound, dubsCodec, langs = dubbedAudio(j, info.raw)
+		}
 		q.mu.Lock()
 		j.embedded.Dubs = langs
 		q.mu.Unlock()
@@ -1373,19 +1405,20 @@ func (q *JobQueue) run(j *job, runID int) {
 			return
 		}
 	}
-	q.mu.Lock()
-	args := core.BuildArgs(j.options, j.url, j.outDir, q.cookies, q.fragments, ffmpeg, tools, dubs...)
-	q.mu.Unlock()
+	args := core.BuildArgs(j.options, j.url, j.outDir, cookies, fragments, ffmpeg, tools, dubs...)
 	streams := core.ExpectedStreams(j.options, ffmpeg)
 	// A clip is one ffmpeg run whatever it holds, so only a full download counts every track
 	if len(dubs) > 0 && !j.options.Clipped() {
 		streams = 1 + len(dubs)
 	}
-	parser := core.NewOutputParser(streams)
-	parser.Sound = sound
-	// Without the video's length only a clip with a set end has a known length
-	parser.ClipSeconds, _ = j.options.ClipLength(0)
-	res := q.download(j, runID, args, parser, true)
+	newParser := func() *core.OutputParser {
+		parser := core.NewOutputParser(streams)
+		parser.Sound = sound
+		// Without the video's length only a clip with a set end has a known length
+		parser.ClipSeconds, _ = j.options.ClipLength(0)
+		return parser
+	}
+	res, parser := q.downloadFrom(j, runID, args, info, newParser, true)
 	// yt-dlp reports a merge of several audio tracks as acodec "none", so a dubbed download
 	// checks the codecs it picked: one language with no AAC puts Opus in the MP4
 	acodec, channels := parser.ACodec, parser.AudioChannels
@@ -1411,9 +1444,9 @@ func (q *JobQueue) run(j *job, runID int) {
 // the prediction missed is numbered at the rename.
 //
 // The title comes from /info or the playlist listing; without one the full video info is
-// fetched for it, and returned as raw so the run does not fetch it again. A size-limited job
+// fetched for it, and returned as info so the run does not fetch it again. A size-limited job
 // resuming its conversion has already downloaded, so it is not checked.
-func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg bool) (raw map[string]any, done bool) {
+func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool) (info *videoJSON, done bool) {
 	q.mu.Lock()
 	policy, title, resuming := j.policy(), j.title, j.sized != nil
 	q.mu.Unlock()
@@ -1421,7 +1454,7 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg bool) (raw map[string
 		return nil, false
 	}
 	if title == "" && q.videoInfo != nil {
-		info, err := q.runInfo(j, runID)
+		fetched, err := q.runInfo(j, runID, cookies)
 		if q.stopped(j, runID) {
 			q.settle(j, runID, outcome{})
 			return nil, true
@@ -1431,23 +1464,23 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg bool) (raw map[string
 			log.Printf("jobs: could not read the title of %s to check for its file: %v", j.videoID, err)
 			return nil, false
 		}
-		raw = info
-		title, _ = raw["title"].(string)
+		info = fetched
+		title, _ = info.raw["title"].(string)
 		q.mu.Lock()
 		if j.title == "" {
 			j.title = title
 		}
 		if j.channel == "" {
-			j.channel = core.ChannelOf(raw)
+			j.channel = core.ChannelOf(info.raw)
 		}
 		q.mu.Unlock()
 	}
 	if title == "" {
-		return raw, false
+		return info, false
 	}
 	path := core.PredictFinalPath(j.options, j.outDir, title, ffmpeg)
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return raw, false
+	if !isRegularFile(path) {
+		return info, false
 	}
 	q.mu.Lock()
 	if j.stoppedRun == runID {
@@ -1460,7 +1493,7 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg bool) (raw map[string
 	if owner, known := q.ownerLocked(path); known && owner != j.videoID {
 		q.mu.Unlock()
 		log.Printf("jobs: %s belongs to %s, not %s, so it downloads beside it", filepath.Base(path), owner, j.videoID)
-		return raw, false
+		return info, false
 	}
 	cleanup := false
 	if policy == core.FileExistsSkip {
@@ -1482,10 +1515,17 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg bool) (raw map[string
 	return nil, true
 }
 
+// videoJSON is one video's full yt-dlp JSON (-J) and when yt-dlp fetched it; at is zero when
+// that is unknown.
+type videoJSON struct {
+	raw map[string]any
+	at  time.Time
+}
+
 // runInfo fetches the full video info for j under a context that a pause, cancel or shutdown of
 // the run ends at once (see stopLocked). The error is context.Canceled when the run was already
 // stopped.
-func (q *JobQueue) runInfo(j *job, runID int) (map[string]any, error) {
+func (q *JobQueue) runInfo(j *job, runID int, cookies bool) (*videoJSON, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	q.mu.Lock()
@@ -1500,31 +1540,51 @@ func (q *JobQueue) runInfo(j *job, runID int) (map[string]any, error) {
 		j.cancelRun = nil
 		q.mu.Unlock()
 	}()
-	return q.videoInfo(ctx, j.url)
+	raw, at, err := q.videoInfo(ctx, j.url, cookies)
+	if err != nil {
+		return nil, err
+	}
+	return &videoJSON{raw: raw, at: at}, nil
 }
 
-// dubbedAudio fetches the video's formats and returns the audio ids for a download that keeps
-// every recorded dub (core.DubbedAudio), with the original track's details for the popup and
-// the codec the MP4 audio fix checks (core.TracksCodec), or nil when it has none or the fetch
-// fails, so the job falls back to its normal single-track download. The last result is the
-// tracks' languages for the popup: empty when the video has no recorded dub, nil when the fetch
-// failed and that isn't known. raw is the info checkExisting already fetched, or nil; like
-// runSized, a fetch gets its own context that a pause, cancel or shutdown ends at once (see
-// runInfo).
-func (q *JobQueue) dubbedAudio(j *job, runID int, raw map[string]any) ([]string, *core.StreamFormat, string, []string) {
-	if raw == nil {
-		if q.videoInfo == nil {
-			return nil, nil, "", nil
-		}
-		var err error
-		if raw, err = q.runInfo(j, runID); err != nil {
-			if !q.stopped(j, runID) {
-				log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
-				q.warn(j, runID, "Couldn't list the dubbed audio tracks, so only the original sound was downloaded")
-			}
-			return nil, nil, "", nil
-		}
+// cachedInfo returns j's video info when it is already known without a yt-dlp run (see
+// QueueConfig.CachedVideoInfo), else nil.
+func (q *JobQueue) cachedInfo(j *job, cookies bool) *videoJSON {
+	if q.cachedVideo == nil {
+		return nil
 	}
+	raw, at, ok := q.cachedVideo(j.url, cookies)
+	if !ok {
+		return nil
+	}
+	return &videoJSON{raw: raw, at: at}
+}
+
+// dubsInfo fetches the video info a dubbed download lists its audio tracks from, or returns nil
+// when it can't, so the job falls back to its normal single-track download (with a warning
+// unless the run was stopped). Like runSized, the fetch gets its own context that a pause,
+// cancel or shutdown ends at once (see runInfo).
+func (q *JobQueue) dubsInfo(j *job, runID int, cookies bool) *videoJSON {
+	if q.videoInfo == nil {
+		return nil
+	}
+	info, err := q.runInfo(j, runID, cookies)
+	if err != nil {
+		if !q.stopped(j, runID) {
+			log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
+			q.warn(j, runID, "Couldn't list the dubbed audio tracks, so only the original sound was downloaded")
+		}
+		return nil
+	}
+	return info
+}
+
+// dubbedAudio returns the audio ids in raw, the video's full info, for a download that keeps
+// every recorded dub (core.DubbedAudio), with the original track's details for the popup and
+// the codec the MP4 audio fix checks (core.TracksCodec), or nil when it has none, so the job
+// falls back to its normal single-track download. The last result is the tracks' languages for
+// the popup, empty when the video has no recorded dub.
+func dubbedAudio(j *job, raw map[string]any) ([]string, *core.StreamFormat, string, []string) {
 	dubs := core.DubbedAudio(raw, j.options.Container)
 	if len(dubs) == 0 {
 		return nil, nil, "", []string{}
@@ -1651,6 +1711,147 @@ func (q *JobQueue) download(j *job, runID int, args []string, parser *core.Outpu
 		result.detail = strings.TrimSpace(raw + "\n" + result.detail)
 	}
 	return result
+}
+
+// downloadFrom is download that has yt-dlp load info, the video's full JSON, instead of
+// extracting the video again, when info is fresh enough (see writeInfo); args is the command
+// for the URL, used as it is otherwise. newParser makes each attempt's output parser, and the
+// one of the attempt that decided the outcome is returned with it.
+//
+// A download from loaded JSON that fails before any progress in a way that looks like a
+// refused or expired format URL (see expiredFormat) runs once more from the URL, since a fresh
+// extraction gets new URLs. What the failed attempt's before_dl prints put on the job (format,
+// embeds, and a title or channel the job lacked) is put back first, so a retry that fails
+// early never shows the loaded attempt's choices. yt-dlp has a fallback of its own to the
+// video page for a failed --load-info-json download, but it does not run for a refused format:
+// yt-dlp 2026.11.23 just reports the 403 and exits 1.
+func (q *JobQueue) downloadFrom(j *job, runID int, args []string, info *videoJSON, newParser func() *core.OutputParser,
+	showFile bool) (outcome, *core.OutputParser) {
+	parser := newParser()
+	path, release := writeInfo(j, info)
+	if path == "" {
+		return q.download(j, runID, args, parser, showFile), parser
+	}
+	// yt-dlp reads the file once at the start; it goes when this returns, whichever way
+	defer release()
+	q.mu.Lock()
+	title, channel, format, embedded := j.title, j.channel, j.format, j.embedded
+	q.mu.Unlock()
+	res := q.download(j, runID, core.LoadInfoArgs(args, path), parser, showFile)
+	if res.errMsg == "" || parser.Percent > 0 || !expiredFormat(parser) || q.stopped(j, runID) {
+		return res, parser
+	}
+	log.Printf("jobs: %s failed from its saved details (%s), downloading from the URL instead", j.videoID, parser.LastError)
+	q.mu.Lock()
+	j.title, j.channel, j.format, j.embedded = title, channel, format, embedded
+	q.mu.Unlock()
+	parser = newParser()
+	return q.download(j, runID, args, parser, showFile), parser
+}
+
+// writeInfo writes info's JSON to a temp file for --load-info-json and returns its path, with
+// release to remove it once yt-dlp has exited. path is "" (and release nil) when there is no
+// info, its age is unknown or InfoMaxAge or more, it is not a finished video
+// (core.LoadableInfo), no children's temp folder is set, or the file can't be written; the
+// download then extracts from the URL.
+//
+// The file goes only in the children's temp folder (core.ChildTempDir), which the server
+// sweeps at startup, so one a crash left behind never stays. It counts as a live child until
+// released, so a killed run elsewhere never has the folder emptied under it.
+func writeInfo(j *job, info *videoJSON) (path string, release func()) {
+	dir := core.ChildTempDir()
+	if dir == "" || info == nil || info.at.IsZero() || !core.LoadableInfo(info.raw) {
+		return "", nil
+	}
+	if age := time.Since(info.at); age >= InfoMaxAge {
+		log.Printf("jobs: %s's details are %s old, so the download reads them again", j.videoID, age.Round(time.Second))
+		return "", nil
+	}
+	data, err := json.Marshal(withoutCookies(info.raw))
+	if err != nil {
+		log.Printf("jobs: could not encode %s's details, so the download reads them again: %v", j.videoID, err)
+		return "", nil
+	}
+	exited := core.TrackChild()
+	file, err := os.CreateTemp(dir, "vidgrab-info-*.json")
+	if err == nil {
+		_, err = file.Write(data)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			removeWithRetry(file.Name())
+		}
+	}
+	if err != nil {
+		exited(false)
+		log.Printf("jobs: could not save %s's details, so the download reads them again: %v", j.videoID, err)
+		return "", nil
+	}
+	path = file.Name()
+	return path, func() {
+		removeWithRetry(path)
+		exited(false)
+	}
+}
+
+// withoutCookies returns raw without the "cookies" fields -J writes into the video and its
+// formats when cookies are on, so no session cookie lands in a temp file. A loaded download
+// does not need them: yt-dlp adds them to its cookie jar for --load-info-json, but with
+// --cookies-from-browser the jar already holds Firefox's cookies, applied by domain. raw is
+// shared with the info cache, so only copies are changed.
+func withoutCookies(raw map[string]any) map[string]any {
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	delete(out, "cookies")
+	for _, key := range []string{"formats", "requested_formats"} {
+		list, ok := raw[key].([]any)
+		if !ok {
+			continue
+		}
+		formats := make([]any, len(list))
+		for i, item := range list {
+			format, _ := item.(map[string]any)
+			if _, has := format["cookies"]; !has {
+				formats[i] = item
+				continue
+			}
+			copied := make(map[string]any, len(format))
+			for k, v := range format {
+				if k != "cookies" {
+					copied[k] = v
+				}
+			}
+			formats[i] = copied
+		}
+		out[key] = formats
+	}
+	return out
+}
+
+// staleFailureRe matches how a refused format URL ends a download when the 403 is not in
+// yt-dlp's error line: a fragmented (DASH/HLS) download gives up on its first fragment or
+// after its retries, and a clip, which ffmpeg fetches, ends with ffmpeg's exit code while the
+// 403 is only in ffmpeg's own output.
+var staleFailureRe = regexp.MustCompile(`(?i)fragment \d+ not found|giving up after \d+ fragment retries|ffmpeg exited with code`)
+
+// expiredFormat reports whether a failed download looks like it was refused a format URL that
+// no longer works. YouTube answers one past its expire= time (or one it has otherwise
+// withdrawn) with HTTP 403 Forbidden, sometimes 410 Gone, so those (or an error naming an
+// expired link) anywhere in yt-dlp's error or the output's tail count, as do the failures
+// staleFailureRe matches. Callers only ask before any progress, when a wrong guess costs one
+// extra extraction.
+func expiredFormat(parser *core.OutputParser) bool {
+	for _, text := range []string{parser.LastError, parser.Detail()} {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "http error 403") || strings.Contains(lower, "403 forbidden") ||
+			strings.Contains(lower, "http error 410") || strings.Contains(lower, "expired") {
+			return true
+		}
+	}
+	return staleFailureRe.MatchString(parser.LastError)
 }
 
 // warn records a fallback the run took on the job, unless a pause, cancel or shutdown claimed

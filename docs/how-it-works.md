@@ -44,6 +44,7 @@ Mono sound stays mono at half the stereo rate, at least 32 kbps. A video with no
 - **Parallel downloads** run several videos at once. Two is a good balance; more mainly helps with many small files.
 - **Download speed-up** fetches parts of one video at once. This uses more bandwidth, not more CPU. Lower it if downloads slow down the rest of your network.
 - **Low priority**: yt-dlp and the ffmpeg it starts run at below-normal priority, so downloads and conversions don't compete with games or other foreground apps.
+- **Details read once**: before a download, yt-dlp reads the video's details (its formats and their download links), which takes several seconds on YouTube. When the helper has just read them, for the panel or to check for an existing file, dubbed audio or a max size, the download uses those instead of reading them again. They are reused for up to an hour, well inside the roughly six hours YouTube's links last, and a download whose saved links are refused starts again from the video's page.
 
 Rough file sizes per 10 minutes of video (4K is often 1 GB or more). The panel shows an estimate per quality when YouTube reports one.
 

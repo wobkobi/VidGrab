@@ -616,6 +616,48 @@ func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragment
 	return append(args, "--", url)
 }
 
+// LoadInfoArgs turns a download command from BuildArgs, BuildFitArgs or BuildSourceArgs into
+// one that reads the video's -J JSON from path (--load-info-json) instead of extracting it
+// from the URL again, which saves yt-dlp's whole extraction (about 5 s for a YouTube video).
+// The "--" and URL ending is dropped, since yt-dlp ignores URLs next to --load-info-json and
+// warns about them. args without that ending come back unchanged.
+//
+// Every other flag works on the loaded JSON as on an extracted one: format selection and -S
+// run again over its "formats" (YouTube's sort order travels in it as _format_sort_fields),
+// --download-sections, the prints, --parse-metadata and the embeds read its fields, and
+// subtitles and thumbnails are fetched from the URLs it holds. Cookies and --ffmpeg-location
+// still come from the command. The format URLs in it expire (see LoadableInfo), so callers
+// load only JSON fetched shortly before.
+func LoadInfoArgs(args []string, path string) []string {
+	n := len(args)
+	if n < 2 || args[n-2] != "--" {
+		return args
+	}
+	return append(slices.Clone(args[:n-2]), "--load-info-json", path)
+}
+
+// LoadableInfo reports whether raw, a video's -J JSON, can be downloaded from with
+// LoadInfoArgs: a single video that has finished airing. A live, upcoming or just-ended
+// stream is left to the URL, since its formats can be generated while downloading (a
+// callable that -J cannot write out) and its manifests change as the stream goes on.
+func LoadableInfo(raw map[string]any) bool {
+	if raw == nil {
+		return false
+	}
+	if kind, ok := raw["_type"].(string); ok && kind != "video" {
+		return false
+	}
+	if truthy(raw["is_live"]) {
+		return false
+	}
+	switch raw["live_status"] {
+	case "is_live", "is_upcoming", "post_live":
+		return false
+	}
+	formats, _ := raw["formats"].([]any)
+	return len(formats) > 0
+}
+
 // summaryArgs writes a readable stream summary to the comment tag, which Explorer's Details tab
 // shows. before_dl runs after format selection, so the picked format's fields are known. The
 // argument is WHEN:FROM:TO and yt-dlp splits it on ":", so the FROM template must not contain

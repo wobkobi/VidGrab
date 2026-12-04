@@ -66,13 +66,13 @@ func encodePath(source, tag string) string {
 }
 
 // runSized runs a size-limited video job and returns its outcome: fetch the formats (unless
-// raw already holds them, from checkExisting), download streams that fit or a capped source,
-// then finalise. A job paused during conversion skips straight to converting its kept working
-// file.
+// info already holds them, from checkExisting or /info), download streams that fit or a capped
+// source from those same details (see downloadFrom), then finalise. A job paused during
+// conversion skips straight to converting its kept working file.
 //
 // The run gets its own context, cancelled by a pause, cancel or shutdown (see stopLocked), so
 // the info fetch and the encoder probe stop at once instead of holding the queue slot.
-func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]any) outcome {
+func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, info *videoJSON, cookies bool, fragments int) outcome {
 	ctx, cancel := context.WithCancel(context.Background())
 	q.mu.Lock()
 	if j.stoppedRun == runID {
@@ -82,7 +82,6 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]
 	}
 	j.cancelRun = cancel
 	state := j.sized
-	cookies, fragments := q.cookies, q.fragments
 	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
@@ -96,12 +95,15 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]
 			return q.convert(ctx, j, runID, tools, *state)
 		}
 	}
-	if raw == nil && q.videoInfo == nil {
+	if info == nil && q.videoInfo == nil {
 		return outcome{errMsg: "Size limits are not available"}
 	}
 	var err error
-	if raw == nil {
-		raw, err = q.videoInfo(ctx, j.url)
+	if info == nil {
+		var raw map[string]any
+		var at time.Time
+		raw, at, err = q.videoInfo(ctx, j.url, cookies)
+		info = &videoJSON{raw: raw, at: at}
 	}
 	if q.stopped(j, runID) {
 		return outcome{}
@@ -114,6 +116,7 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]
 		}
 		return res
 	}
+	raw := info.raw
 	title, _ := raw["title"].(string)
 	channel := core.ChannelOf(raw)
 	q.mu.Lock()
@@ -171,11 +174,14 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]
 			streams = 1
 		}
 	}
-	parser := core.NewOutputParser(streams)
-	if j.options.Clipped() {
-		parser.ClipSeconds = duration
+	newParser := func() *core.OutputParser {
+		parser := core.NewOutputParser(streams)
+		if j.options.Clipped() {
+			parser.ClipSeconds = duration
+		}
+		return parser
 	}
-	res := q.download(j, runID, args, parser, false)
+	res, parser := q.downloadFrom(j, runID, args, info, newParser, false)
 	if res.errMsg == "" && res.filepath == "" {
 		res.errMsg = "yt-dlp did not report the downloaded file"
 	}

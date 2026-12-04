@@ -88,9 +88,9 @@ func TestSkipPolicyFetchesAnUnknownTitle(t *testing.T) {
 	starter := newBlockingStarter()
 	var fetched []string
 	q := makeQueue(t, dir, starter, func(c *QueueConfig) {
-		c.VideoInfo = func(_ context.Context, url string) (map[string]any, error) {
+		c.VideoInfo = func(_ context.Context, url string, _ bool) (map[string]any, time.Time, error) {
 			fetched = append(fetched, url)
-			return map[string]any{"title": "Fetched"}, nil
+			return map[string]any{"title": "Fetched"}, time.Time{}, nil
 		}
 	})
 	id := create(t, q, watchURL(videos[0]), policy(core.FileExistsSkip))
