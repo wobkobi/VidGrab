@@ -1564,20 +1564,11 @@ func (q *JobQueue) run(j *job, runID int, ahead *prefetch) {
 // there are none); without one the full video info is fetched for it. info, or what was
 // fetched, is returned so the run does not fetch it again. A size-limited job resuming its
 // conversion has already downloaded, so it is not checked.
-//
-// A video listed twice in one playlist downloads once, whatever the policy: the later job
-// completes with the file the earlier one saved (see groupCopy), as a skip.
 func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool, info *videoJSON) (*videoJSON, bool) {
 	q.mu.Lock()
 	policy, title, resuming := j.policy(), j.title, j.sized != nil
 	q.mu.Unlock()
-	if resuming {
-		return info, false
-	}
-	if path := q.groupCopy(j); path != "" && isRegularFile(path) {
-		return q.endAtFile(j, runID, path, core.FileExistsSkip, info, cookies)
-	}
-	if policy != core.FileExistsAsk && policy != core.FileExistsSkip {
+	if (policy != core.FileExistsAsk && policy != core.FileExistsSkip) || resuming {
 		return info, false
 	}
 	if title == "" && info == nil && q.videoInfo != nil {
@@ -1609,31 +1600,6 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool, info *
 	if !isRegularFile(path) {
 		return info, false
 	}
-	return q.endAtFile(j, runID, path, policy, info, cookies)
-}
-
-// groupCopy returns the file a completed job of j's playlist saved for the same video, "" when
-// none has. The scheduler never runs two jobs of one video and folder at once, so the later
-// one starts after the earlier has finished.
-func (q *JobQueue) groupCopy(j *job) string {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if j.groupID == "" {
-		return ""
-	}
-	for _, other := range q.jobs {
-		if other != j && other.groupID == j.groupID && other.videoID == j.videoID &&
-			other.status == StatusComplete && other.filepath != "" {
-			return other.filepath
-		}
-	}
-	return ""
-}
-
-// endAtFile ends j's run at path, a file already there: completed with it for policy skip,
-// waiting for the user's decision for ask. A file known to be another video's is left alone and
-// the run downloads (done false). info is returned for that case.
-func (q *JobQueue) endAtFile(j *job, runID int, path, policy string, info *videoJSON, cookies bool) (*videoJSON, bool) {
 	q.mu.Lock()
 	if j.stoppedRun == runID {
 		q.mu.Unlock()

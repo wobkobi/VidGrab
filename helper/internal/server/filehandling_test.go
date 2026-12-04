@@ -945,28 +945,3 @@ func TestPickFolderClosedWhenTheRequestEnds(t *testing.T) {
 		t.Fatal("the window is still marked open")
 	}
 }
-
-func TestPlaylistDuplicateSkipsWithoutAsking(t *testing.T) {
-	// A playlist listing one video twice downloads it once: the second completes with the first
-	// one's file instead of asking about it, under every policy
-	for _, p := range []string{core.FileExistsAsk, core.FileExistsKeep, core.FileExistsReplace} {
-		dir := t.TempDir()
-		fetcher := func(string, []core.ItemRange) (map[string]any, error) {
-			return map[string]any{"title": "List", "entries": []any{
-				map[string]any{"id": videos[0], "title": "A"}, map[string]any{"id": videos[1], "title": "B"},
-				map[string]any{"id": videos[0], "title": "A"},
-			}}, nil
-		}
-		q, starter := titleQueue(t, dir, map[string]string{videos[0]: "A", videos[1]: "B"}, withConcurrency(1),
-			func(c *QueueConfig) { c.FetchInfo = fetcher })
-		jobs, err := q.Create("https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE", policy(p), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitAll(t, q, []string{jobs[0].ID, jobs[1].ID, jobs[2].ID}, StatusComplete)
-		first, dup := snapshot(t, q, jobs[0].ID), snapshot(t, q, jobs[2].ID)
-		if !dup.Skipped || str(dup.Filepath) != str(first.Filepath) || starter.count() != 2 {
-			t.Fatalf("%s: duplicate %+v after %d downloads, files %v", p, dup, starter.count(), listDir(t, filepath.Join(dir, "List")))
-		}
-	}
-}
