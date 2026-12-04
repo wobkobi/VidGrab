@@ -16,7 +16,7 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | Method and path | Body or query | Response |
 |---|---|---|
 | `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error}}`, plus `proof` when a nonce is sent |
-| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries}`. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
+| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries, extras}`. A video's `extras` is `{subtitles, dubs, chapters}`: subtitle language names, the audio language codes `embed_dubs` would keep (original first, empty without a recorded dub) and the chapter count; a playlist has none. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
 | `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
 | `GET /jobs` | | `{jobs: [Job]}` |
 | `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing |
@@ -44,10 +44,11 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 
 ## Job
 
-`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted}`.
+`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded}`.
 
 - `format` is `null` until yt-dlp has picked a format, then `{format_id, format_note, ext, vcodec, acodec, width, height, fps, dynamic_range, vbr, abr, tbr, asr, audio_channels, filesize, size_approx}`. Fields yt-dlp doesn't know are left out. A merged download is one format, such as `137+140`. When MP4 sound is re-encoded to AAC, `acodec` and `abr` describe the new sound.
 - `converted` is `null` unless a size-limited video was re-encoded, then `{codec, encoder, height, fps, video_kbps, audio_kbps, channels}`.
+- `embedded` is `{subtitles, dubs, chapters}`: the subtitle language names, the audio tracks' language codes (original first) and the chapter count going into the file. Each is `null` until known or when not asked for, and empty or `0` when the video had none. Subtitles and chapters arrive with `format`; `dubs` before the download starts, empty when only the original track is kept.
 
 - `status` is `queued`, `downloading`, `processing`, `paused`, `complete`, `error` or `cancelled`.
 - `stage` is `""` except while a size-limited video is re-encoded, when it is `converting`. The status then stays `processing`, `percent` runs 0-100 for the conversion, `speed` reads like `2.4x` and `eta` is set when known.
