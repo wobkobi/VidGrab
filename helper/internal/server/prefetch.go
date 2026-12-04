@@ -298,10 +298,14 @@ func (q *JobQueue) prefetch(ctx context.Context, j *job, p *prefetch, policy, ti
 	q.prefetchLocked()
 }
 
-// endsAtExistingFile reports whether checkExisting will end j's run without yt-dlp: policy
-// (ask or skip) needs a check, title is known, and the predicted file is there and not known to
-// be another video's. The stat runs without q.mu.
+// endsAtExistingFile reports whether checkExisting will end j's run without yt-dlp: an earlier
+// job of its playlist saved the same video (see groupCopy), or policy (ask or skip) needs a
+// check, title is known, and the predicted file is there and not known to be another video's.
+// The stats run without q.mu.
 func (q *JobQueue) endsAtExistingFile(j *job, policy, title string) bool {
+	if path := q.groupCopy(j); path != "" && isRegularFile(path) {
+		return true
+	}
 	if (policy != core.FileExistsAsk && policy != core.FileExistsSkip) || title == "" {
 		return false
 	}
