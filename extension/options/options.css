@@ -443,3 +443,8 @@ input:focus-visible {
 .status.bad {
   color: var(--bad);
 }
+
+/* A metadata box the type or max size rules out, greyed like the panel's */
+.check.off {
+  opacity: 0.55;
+}

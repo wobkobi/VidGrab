@@ -58,7 +58,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       {
         className: compact ? "yt-dl-split yt-dl-compact" : "yt-dl-split",
         role: "group",
-        "aria-label": "Download with yt-dl",
+        "aria-label": "Download with VidGrab",
         "data-yt-dl-owner": opts.owner,
       },
       [main, arrow, compact ? el("span", { className: "yt-dl-caption", "aria-hidden": "true" }, [labelNode]) : null],
@@ -194,7 +194,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
             break;
         }
       }
-      return { text: "Download", tone: "idle", progress: null, action: "download", title: "Download with your default options" };
+      return { text: "Download", tone: "idle", progress: null, action: "download", title: `Download as ${YTDL.constants.defaultsLabel(content.settings.defaults)}` };
     }
 
     let currentAction = "download";
@@ -325,7 +325,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       }
       const targetUrl = url;
       const ok = await withBusy("Starting...", async () => {
-        const res = await content.send({ type: "createJobs", url: targetUrl, options: { ...content.settings.defaults } });
+        const res = await content.send({ type: "createJobs", url: targetUrl, options: YTDL.constants.sendableOptions(content.settings.defaults) });
         if (res.ok) {
           startingUntil = Date.now() + START_WAIT_MS;
           clearTimeout(startingTimer);

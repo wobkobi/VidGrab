@@ -277,9 +277,11 @@ function embedParts(job, known) {
       if (Array.isArray(subs) ? subs.length === 0 : FINISHED.has(job.status)) continue;
       parts.push([label, Array.isArray(subs) ? subs.join(", ") : ""]);
     } else if (key === "embed_dubs") {
-      // One language is just the original: the video had no dubs the uploader recorded
+      // One language is just the original: the video had no dubs the uploader recorded. With
+      // no list, the dubs are unknown until the format is picked, and missing once it is or
+      // once the job has ended without one.
       const dubs = got.dubs;
-      if (Array.isArray(dubs) ? dubs.length < 2 : known) continue;
+      if (Array.isArray(dubs) ? dubs.length < 2 : known || FINISHED.has(job.status)) continue;
       const names = Array.isArray(dubs) ? dubs.map((code, i) => languageName(code) + (i === 0 ? " (original)" : "")) : [];
       parts.push([label, names.join(", ")]);
     } else if (key === "embed_chapters") {
@@ -341,9 +343,9 @@ function detailLines(job) {
     if (parts.length) lines.push(["File", parts.join(" · "), tip]);
   } else if (f === undefined) {
     // A helper older than 2.12.0 sends no format field at all
-    lines.push(["Format", "Update the helper to see format details"]);
+    lines.push(["File", "Update the helper to see format details"]);
   } else {
-    lines.push(["Format", FINISHED.has(job.status) ? "Not known" : "Not picked yet"]);
+    lines.push(["File", FINISHED.has(job.status) ? "Not known" : "Not picked yet"]);
   }
 
   const c = job.converted;
@@ -418,11 +420,13 @@ function withTip(node, text) {
 }
 
 /**
- * Show the tooltip for an item: under it, or above it when the popup has no room below, and
- * shifted left as needed to stay inside the popup.
+ * Show the tooltip for an item: above it, where the mouse pointer (which hangs down and right
+ * from its tip) can't cover it, or below it when the popup has no room above. Below, it also
+ * clears the pointer by the cursor's height. Shifted left as needed to stay inside the popup.
  * @param {HTMLElement} target - An element with a data-tip.
+ * @param {number} [pointerY] - The pointer's y for a hover; absent for keyboard focus.
  */
-function showTip(target) {
+function showTip(target, pointerY) {
   if (tipTarget === target) return;
   hideTip();
   tipTarget = target;
@@ -434,9 +438,13 @@ function showTip(target) {
   tip.style.top = "0px";
   const box = target.getBoundingClientRect();
   const margin = 6;
+  const gap = 6;
+  // A cursor arrow is about 20px tall below its tip
+  const cursor = 24;
   const left = Math.max(margin, Math.min(box.left, window.innerWidth - tip.offsetWidth - margin));
-  const below = box.bottom + 4;
-  const top = below + tip.offsetHeight + margin > window.innerHeight ? Math.max(margin, box.top - tip.offsetHeight - 4) : below;
+  const above = box.top - gap - tip.offsetHeight;
+  const below = Math.max(box.bottom + gap, pointerY === undefined ? 0 : pointerY + cursor);
+  const top = above >= margin ? above : Math.max(margin, Math.min(below, window.innerHeight - tip.offsetHeight - margin));
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
 }
@@ -454,7 +462,7 @@ function hideTip() {
  */
 function followTip(event) {
   const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
-  if (target) showTip(target);
+  if (target) showTip(target, event.type === "pointerover" ? event.clientY : undefined);
   else hideTip();
 }
 
@@ -858,7 +866,7 @@ function renderBackend(backend) {
   }
   els.title.textContent = `Backend running (v${health.version})`;
   const parts = [`yt-dlp ${health.yt_dlp_version}`];
-  parts.push(health.ffmpeg ? "ffmpeg found" : "ffmpeg missing: MP3, above 720p and max size unavailable");
+  parts.push(health.ffmpeg ? "ffmpeg found" : constants.FFMPEG_MISSING);
   els.meta.textContent = parts.join(" · ");
   els.meta.title = els.meta.textContent;
 }

@@ -280,6 +280,94 @@ YTDL.constants = (function () {
   }
 
   /**
+   * Name the preset that options match as the panel shows them: under a max size the codec and
+   * container the file really gets (MP4, H.264 unless AV1), and a box the tab or size greys out
+   * as unticked. A clip never blocks a box here, since the clip is per video and never part of
+   * a preset. Panel, options and menu all name a download this way, so they agree.
+   * @param {object} options - Job options or settings defaults.
+   * @returns {string} A {@link DOWNLOAD_PRESETS} value, {@link PRESET_CUSTOM} when none matches.
+   */
+  function presetMatch(options) {
+    const o = {...(options || {}), clip_start: 0, clip_end: 0};
+    if (o.kind === "video" && Number(o.max_size_mb) > 0) {
+      o.container = "mp4";
+      o.codec = o.codec === "av1" ? "av1" : "any";
+    }
+    for (const {key} of METADATA) o[key] = o[key] === true && !metadataBlocked(key, o);
+    return downloadPreset(o);
+  }
+
+  /**
+   * The options as they go to the helper: a metadata choice the download can't carry (a max
+   * size, a clip, an audio file) goes as off, so the job's details list only what is embedded,
+   * and a video max size always saves MP4.
+   * @param {object} options - Job options or settings defaults.
+   * @returns {object} A fresh options object.
+   */
+  function sendableOptions(options) {
+    const sent = {...(options || {})};
+    for (const {key} of METADATA) sent[key] = sent[key] === true && !metadataBlocked(key, sent);
+    if (sent.kind === "video" && Number(sent.max_size_mb) > 0) sent.container = "mp4";
+    return sent;
+  }
+
+  const CODEC_NAMES = {h264: "H.264", vp9: "VP9", av1: "AV1"};
+
+  /**
+   * Write a size in MB the way the size select does: whole GB as GB, otherwise MB.
+   * @param {number} mb - Size in MB.
+   * @returns {string} E.g. "20 MB" or "1 GB".
+   */
+  function sizeText(mb) {
+    return mb >= 1000 && mb % 1000 === 0 ? `${mb / 1000} GB` : `${mb} MB`;
+  }
+
+  /**
+   * Describe a download's streams in a few words, without the embeds.
+   * @param {object} o - Job options or a preset's options.
+   * @returns {string} E.g. "1080p H.264 MP4", "Best MP4 · max 20 MB" or "MP3 320 kbps".
+   */
+  function streamsText(o) {
+    if (o.kind === "audio") {
+      const fmt = String(o.audio_format || "").toUpperCase();
+      return o.audio_format === "mp3" ? `${fmt} ${o.audio_bitrate} kbps` : fmt;
+    }
+    const size = Number(o.max_size_mb) > 0 ? Number(o.max_size_mb) : 0;
+    const codec = size && o.codec !== "av1" ? "" : CODEC_NAMES[o.codec] || "";
+    const parts = [o.quality === "best" ? "Best" : `${o.quality}p`];
+    if (codec) parts.push(codec);
+    parts.push(size ? "MP4" : String(o.container || "").toUpperCase());
+    const text = parts.join(" ");
+    return size ? `${text} · max ${sizeText(size)}` : text;
+  }
+
+  /**
+   * Say what a preset downloads, for the menu's preset rows and the Preset selects' hover text.
+   * @param {string} value - A {@link DOWNLOAD_PRESETS} value.
+   * @returns {string} E.g. "1080p H.264 MP4 · Tags, Cover", or "" for Custom.
+   */
+  function presetSummary(value) {
+    const options = presetOptions(value);
+    if (!options) return "";
+    const embeds = METADATA.filter(({key}) => options[key] && !metadataBlocked(key, options)).map(({short}) => short);
+    return embeds.length ? `${streamsText(options)} · ${embeds.join(", ")}` : streamsText(options);
+  }
+
+  /**
+   * Short name for the saved defaults: their preset, or the streams when they match none.
+   * @param {object} defaults - Settings defaults.
+   * @returns {string} E.g. "Movie", "1080p MP4" or "Best MP4 · max 37 MB".
+   */
+  function defaultsLabel(defaults) {
+    const value = presetMatch(defaults);
+    if (value !== PRESET_CUSTOM) return DOWNLOAD_PRESETS.find((p) => p.value === value).label;
+    return streamsText(defaults || {});
+  }
+
+  // What a missing ffmpeg rules out, for the popup's and options page's status lines
+  const FFMPEG_MISSING = "ffmpeg missing: MP3, video above 720p, max size, clips and embeds are unavailable";
+
+  /**
    * Parse a typed custom max size. Only whole numbers within {@link LIMITS} count, so
    * "12.5", "0" and "5000" are rejected rather than rounded or clamped behind the user's back.
    * @param {unknown} raw - Input value (string or number).
@@ -442,6 +530,11 @@ YTDL.constants = (function () {
     presetOptions,
     downloadPreset,
     metadataBlocked,
+    presetMatch,
+    sendableOptions,
+    presetSummary,
+    defaultsLabel,
+    FFMPEG_MISSING,
     parseMaxSize,
     maxSizeChoice,
     maxSizeValue,

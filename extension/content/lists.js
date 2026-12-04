@@ -36,7 +36,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
         type: "button",
         "aria-haspopup": "dialog",
         "aria-expanded": "false",
-        title: `${label} with yt-dl`,
+        title: `${label} with VidGrab`,
       },
       [content.downloadIcon(), content.el("span", { className: "yt-dl-label-text", text: label })],
     );
