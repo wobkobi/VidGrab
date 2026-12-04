@@ -12,7 +12,9 @@ All notable changes to this project are documented here. The format follows
 - **Options:** When a file already exists chooses what a download does when its file is already
   there: Ask (the default), Skip, Replace or Keep both. Replace swaps the new file in only once it
   has fully downloaded, and only over that video's own earlier download: another video with the
-  same name, or a file VidGrab didn't save, is kept and the new one saved beside it.
+  same name, or a file VidGrab didn't save, is kept and the new one saved beside it. A video a
+  playlist lists twice downloads once: the second copy is marked Already downloaded without
+  asking.
 - **Popup:** A download whose file already exists waits with Replace, Skip and Keep both buttons,
   and a playlist card with waiting videos has Replace all, Skip all and Keep all. A skipped
   download says Already downloaded, and Open and Show in folder use the file that was there.
