@@ -84,3 +84,21 @@ test("removeJob deletes one job by its encoded id", async () => {
   assert.equal(calls[0].init.method, "DELETE");
   assert.ok(calls[0].url.endsWith("/jobs/a%2Fb"));
 });
+
+test("resolveJob posts the decision for one job", async () => {
+  const calls = stubFetch(200, {job: {status: "queued"}});
+  const res = await api.resolveJob("a/b", "replace");
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].init.method, "POST");
+  assert.ok(calls[0].url.endsWith("/jobs/a%2Fb/resolve"));
+  assert.deepEqual(JSON.parse(calls[0].init.body), {action: "replace"});
+});
+
+test("pickFolder waits longer than the backend's five-minute window", async () => {
+  assert.ok(api.TIMEOUTS.pickFolder > 300000);
+  const calls = stubFetch(200, {cancelled: true});
+  const res = await api.pickFolder();
+  assert.deepEqual(res.data, {cancelled: true});
+  assert.ok(calls[0].url.endsWith("/pick-folder"));
+  assert.equal(calls[0].init.method, "POST");
+});

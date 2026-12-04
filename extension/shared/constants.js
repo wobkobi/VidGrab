@@ -3,7 +3,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 YTDL.constants = (function () {
   // Bump when a stored value needs migrating; see mergeSettings
-  const SETTINGS_VERSION = 2;
+  const SETTINGS_VERSION = 3;
 
   const DEFAULT_SETTINGS = Object.freeze({
     version: SETTINGS_VERSION,
@@ -34,6 +34,12 @@ YTDL.constants = (function () {
     cookies: false,
     auto_update: true,
     notifications: true,
+    // What a download does when its file is already there; see FILE_EXISTS
+    file_exists: "ask",
+    // Start each playlist video's file name with its position, "07 - Title"
+    number_prefix: false,
+    // Folder downloads are saved to; "" is the helper's default, the user's Downloads folder
+    download_dir: "",
     selectors: Object.freeze({
       watchContainer: "#top-level-buttons-computed",
       // After YouTube's own buttons, so the like/dislike pill stays the row's first child and
@@ -114,13 +120,27 @@ YTDL.constants = (function () {
     {value: "last", label: "After the other buttons"},
   ];
 
-  const ACTIVE_STATUSES = ["queued", "downloading", "processing", "paused"];
+  // What a download does when a file with its name is already there. "ask" leaves it waiting
+  // for a decision in the popup; "keep" saves the new one beside it as "Title (2)"
+  const FILE_EXISTS = [
+    {value: "ask", label: "Ask", title: "The download waits in the popup until you choose Replace, Skip or Keep both."},
+    {value: "skip", label: "Skip", title: "Nothing is downloaded. The popup's Open and Show in folder use the file that's there."},
+    {value: "replace", label: "Replace", title: "The new file replaces that video's earlier download once it has fully downloaded. Any other file with the name is kept and the new one saved beside it."},
+    {value: "keep", label: "Keep both", title: 'The new file is saved beside the old one as "Title (2)".'},
+  ];
+
+  // Match MaxDownloadDirLength in the helper's core/models.go
+  const MAX_FOLDER_LENGTH = 500;
+
+  // "waiting" holds no download slot, but still counts as active: the download isn't finished
+  const ACTIVE_STATUSES = ["queued", "downloading", "processing", "paused", "waiting"];
 
   const STATUS_LABELS = {
     queued: "Queued",
     downloading: "Downloading",
     processing: "Processing",
     paused: "Paused",
+    waiting: "File already exists",
     complete: "Complete",
     error: "Failed",
     cancelled: "Cancelled",
@@ -406,6 +426,34 @@ YTDL.constants = (function () {
   }
 
   /**
+   * Parse a typed download folder: blank for the default folder, otherwise a full Windows path
+   * ("D:\Videos" or a "\\server\share" network path). The helper checks that the folder
+   * exists and can be written to when each download starts.
+   * @param {unknown} raw - Input value.
+   * @returns {string|null} The trimmed path ("" for the default), or null when it isn't a full path.
+   */
+  function parseFolder(raw) {
+    if (typeof raw !== "string") return null;
+    const text = raw.trim();
+    if (!text) return "";
+    if (text.length > MAX_FOLDER_LENGTH || [...text].some((ch) => ch.charCodeAt(0) < 32)) return null;
+    // "\\?\" and "\\.\" device paths look like network paths but skip Windows' path checks;
+    // the helper refuses them too
+    if (/^[\\/]{2}[?.][\\/]/.test(text)) return null;
+    return /^[a-z]:[\\/]/i.test(text) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(text) ? text : null;
+  }
+
+  /**
+   * The settings every download sends with its options, so the helper names and places the file
+   * the way the options page says.
+   * @param {object} settings - Merged settings.
+   * @returns {{file_exists: string, number_prefix: boolean, download_dir: string}} Options fields.
+   */
+  function fileOptions(settings) {
+    return {file_exists: settings.file_exists, number_prefix: settings.number_prefix, download_dir: settings.download_dir};
+  }
+
+  /**
    * Check that a value is a plain object (not an array or null).
    * @param {unknown} value - Value to test.
    * @returns {boolean} True for plain objects.
@@ -460,6 +508,9 @@ YTDL.constants = (function () {
    * default, which left Return YouTube Dislike's ratio bar under it. Settings saved before
    * version 2 that still say "first" move to "last"; a "first" saved from version 2 on is a
    * deliberate choice and stays.
+   *
+   * Version 3 adds the file settings (file_exists, number_prefix, download_dir). Older settings
+   * have none, so they take the defaults and need no other change.
    * @param {unknown} stored - Value read from storage.local (may be undefined).
    * @returns {object} A complete, validated settings object.
    */
@@ -493,6 +544,9 @@ YTDL.constants = (function () {
       cookies: bool(src.cookies, d.cookies),
       auto_update: bool(src.auto_update, d.auto_update),
       notifications: bool(src.notifications, d.notifications),
+      file_exists: pickEnum(src.file_exists, FILE_EXISTS, d.file_exists),
+      number_prefix: bool(src.number_prefix, d.number_prefix),
+      download_dir: parseFolder(src.download_dir) ?? d.download_dir,
       selectors: {
         watchContainer: text(ss.watchContainer, d.selectors.watchContainer),
         watchInsertion: pickEnum(insertion, WATCH_INSERTIONS, d.selectors.watchInsertion),
@@ -514,6 +568,8 @@ YTDL.constants = (function () {
     MAX_SIZES,
     MAX_SIZE_CUSTOM,
     WATCH_INSERTIONS,
+    FILE_EXISTS,
+    MAX_FOLDER_LENGTH,
     ACTIVE_STATUSES,
     STATUS_LABELS,
     LIMITS,
@@ -538,6 +594,8 @@ YTDL.constants = (function () {
     parseMaxSize,
     maxSizeChoice,
     maxSizeValue,
+    parseFolder,
+    fileOptions,
     nativeErrorCode,
     mergeSettings,
   };

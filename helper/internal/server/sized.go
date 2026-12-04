@@ -5,8 +5,8 @@
 // finalise step decides what happens to it: kept as it is when it plays everywhere and is
 // within the limit, otherwise re-encoded to "Title [id].<tag>.sized.mp4". Either way the
 // result is moved to "Title (N MB).mp4" (with " (2)" and so on when that name is taken, see
-// moveToFinal), so it never replaces a normal download of the same video or an earlier sized
-// one.
+// moveToFinal), so it never replaces a normal download of the same video, nor an earlier sized
+// one unless the job's file_exists policy says replace.
 //
 // A pause during the conversion kills ffmpeg and keeps the working file; the resume restarts
 // the conversion from the beginning of it (ffmpeg cannot resume an encode). A cancel or a
@@ -65,13 +65,14 @@ func encodePath(source, tag string) string {
 	return workBase(source, tag) + "." + tag + ".sized.mp4"
 }
 
-// runSized runs a size-limited video job and returns its outcome: fetch the formats, download
-// streams that fit or a capped source, then finalise. A job paused during conversion skips
-// straight to converting its kept working file.
+// runSized runs a size-limited video job and returns its outcome: fetch the formats (unless
+// raw already holds them, from checkExisting), download streams that fit or a capped source,
+// then finalise. A job paused during conversion skips straight to converting its kept working
+// file.
 //
 // The run gets its own context, cancelled by a pause, cancel or shutdown (see stopLocked), so
 // the info fetch and the encoder probe stop at once instead of holding the queue slot.
-func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
+func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, raw map[string]any) outcome {
 	ctx, cancel := context.WithCancel(context.Background())
 	q.mu.Lock()
 	if j.stoppedRun == runID {
@@ -95,10 +96,13 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 			return q.convert(ctx, j, runID, tools, *state)
 		}
 	}
-	if q.videoInfo == nil {
+	if raw == nil && q.videoInfo == nil {
 		return outcome{errMsg: "Size limits are not available"}
 	}
-	raw, err := q.videoInfo(ctx, j.url)
+	var err error
+	if raw == nil {
+		raw, err = q.videoInfo(ctx, j.url)
+	}
 	if q.stopped(j, runID) {
 		return outcome{}
 	}

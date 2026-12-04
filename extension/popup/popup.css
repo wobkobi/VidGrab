@@ -196,7 +196,8 @@ body {
   --state: var(--ok);
 }
 
-.group[data-status="paused"] {
+.group[data-status="paused"],
+.group[data-status="waiting"] {
   --state: var(--warn);
 }
 
@@ -495,6 +496,10 @@ a.job-title[href]:hover {
   background: var(--warn);
 }
 
+.job[data-status="waiting"] .job-meta {
+  color: var(--warn);
+}
+
 .job[data-status="error"] .bar > span,
 .job[data-status="cancelled"] .bar > span {
   background: var(--muted);
@@ -557,6 +562,19 @@ a.job-title[href]:hover {
 
 .job[data-status="complete"] .job-meta {
   display: none;
+}
+
+/* A skipped job downloaded nothing, so its row says so where the bar would be */
+.job[data-skipped] > .bar {
+  display: none;
+}
+
+.job[data-skipped] > .job-foot {
+  grid-column: 1 / -1;
+}
+
+.job[data-skipped] .job-meta {
+  display: block;
 }
 
 .footer {

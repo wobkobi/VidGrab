@@ -31,6 +31,22 @@ var (
 	Containers    = []string{"mp4", "mkv"}
 	AudioFormats  = []string{"mp3", "m4a"}
 	AudioBitrates = []string{"320", "192", "128"}
+	// FileExistsPolicies are the JobOptions.FileExists choices
+	FileExistsPolicies = []string{FileExistsAsk, FileExistsSkip, FileExistsReplace, FileExistsKeep}
+	// ResolveActions are what POST /jobs/{id}/resolve can decide for a waiting job
+	ResolveActions = []string{FileExistsReplace, FileExistsSkip, FileExistsKeep}
+)
+
+// What a job does when the file it would save already exists (JobOptions.FileExists).
+const (
+	// FileExistsAsk leaves the job waiting until the user decides (see ResolveActions)
+	FileExistsAsk = "ask"
+	// FileExistsSkip completes the job at once with the existing file
+	FileExistsSkip = "skip"
+	// FileExistsReplace downloads and then swaps the new file in under the existing name
+	FileExistsReplace = "replace"
+	// FileExistsKeep saves the new file beside the old one as "Title (2).ext"
+	FileExistsKeep = "keep"
 )
 
 // Bounds for Settings and SettingsUpdate.
@@ -54,6 +70,8 @@ const (
 	MaxClipSeconds = 100 * 3600
 	// MaxItemsLength bounds JobRequest.Items, in characters.
 	MaxItemsLength = MaxItemsSpecLength
+	// MaxDownloadDirLength bounds JobOptions.DownloadDir, in characters.
+	MaxDownloadDirLength = 500
 )
 
 // JobOptions are the download options chosen in the extension panel.
@@ -82,6 +100,18 @@ type JobOptions struct {
 	EmbedChapters  bool `json:"embed_chapters"`
 	EmbedSubs      bool `json:"embed_subs"`
 	EmbedDubs      bool `json:"embed_dubs"`
+	// FileExists is one of FileExistsPolicies: what happens when the finished file's name is
+	// already taken. Absent means FileExistsKeep, what helpers before it always did.
+	FileExists string `json:"file_exists"`
+	// NumberPrefix starts each playlist or channel video's file name with its list position,
+	// "07 - Title"; single videos ignore it.
+	NumberPrefix bool `json:"number_prefix"`
+	// DownloadDir is the folder downloads go to instead of the default one, "" for the default.
+	// The queue checks it per download and falls back to the default with a warning.
+	DownloadDir string `json:"download_dir"`
+	// Prefix is the literal text the file name starts with, set by the queue from NumberPrefix
+	// and the video's list position, never decoded from a request.
+	Prefix string `json:"-"`
 }
 
 // Clipped reports whether the job downloads only part of the video.
@@ -172,7 +202,8 @@ type SettingsUpdate struct {
 
 // DefaultJobOptions returns the options used for any field the request leaves out.
 func DefaultJobOptions() JobOptions {
-	return JobOptions{Kind: "video", Quality: "best", Codec: "any", Container: "mp4", AudioFormat: "mp3", AudioBitrate: "192"}
+	return JobOptions{Kind: "video", Quality: "best", Codec: "any", Container: "mp4", AudioFormat: "mp3", AudioBitrate: "192",
+		FileExists: FileExistsKeep}
 }
 
 // DefaultSettings returns the settings used before the extension pushes any.
@@ -303,6 +334,7 @@ func (o JobOptions) check(v *validator, loc []string) {
 		{"container", o.Container, Containers},
 		{"audio_format", o.AudioFormat, AudioFormats},
 		{"audio_bitrate", o.AudioBitrate, AudioBitrates},
+		{"file_exists", o.FileExists, FileExistsPolicies},
 	} {
 		if !contains(f.allowed, f.value) {
 			v.add(at(loc, f.name), literalMessage(f.allowed))
@@ -543,6 +575,7 @@ func decodeJobOptions(v *validator, loc []string, raw json.RawMessage) JobOption
 		{"container", &opts.Container, Containers, false},
 		{"audio_format", &opts.AudioFormat, AudioFormats, false},
 		{"audio_bitrate", &opts.AudioBitrate, AudioBitrates, true},
+		{"file_exists", &opts.FileExists, FileExistsPolicies, false},
 	} {
 		if value, present := fields[f.name]; present {
 			if s, ok := decodeLiteral(v, at(loc, f.name), value, f.allowed, f.intToString); ok {
@@ -582,11 +615,17 @@ func decodeJobOptions(v *validator, loc []string, raw json.RawMessage) JobOption
 		{"embed_chapters", &opts.EmbedChapters},
 		{"embed_subs", &opts.EmbedSubs},
 		{"embed_dubs", &opts.EmbedDubs},
+		{"number_prefix", &opts.NumberPrefix},
 	} {
 		if raw, present := fields[f.name]; present && !isNull(raw) {
 			if b, ok := decodeBool(v, at(loc, f.name), raw); ok {
 				*f.target = b
 			}
+		}
+	}
+	if raw, present := fields["download_dir"]; present && !isNull(raw) {
+		if s, ok := decodeString(v, at(loc, "download_dir"), raw, MaxDownloadDirLength); ok {
+			opts.DownloadDir = strings.TrimSpace(s)
 		}
 	}
 	return opts
@@ -628,6 +667,26 @@ func DecodeJobRequest(data []byte) (JobRequest, error) {
 		return JobRequest{}, err
 	}
 	return req, nil
+}
+
+// DecodeResolveRequest validates a POST /jobs/{id}/resolve body, {"action": one of
+// ResolveActions}, and returns the action. The error is a *ValidationError.
+func DecodeResolveRequest(data []byte) (string, error) {
+	var v validator
+	fields, ok := decodeObject(data, &v)
+	if !ok {
+		return "", v.err()
+	}
+	action := ""
+	if raw, present := fields["action"]; !present {
+		v.add([]string{"body", "action"}, "Field required")
+	} else if s, ok := decodeLiteral(&v, []string{"body", "action"}, raw, ResolveActions, false); ok {
+		action = s
+	}
+	if err := v.err(); err != nil {
+		return "", err
+	}
+	return action, nil
 }
 
 // DecodeSettingsUpdate validates a PUT /settings body; null fields count as absent. The error is

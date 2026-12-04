@@ -138,7 +138,7 @@ func TestSettingsApplyAndJSON(t *testing.T) {
 
 func TestJobOptionsJSONAndValidate(t *testing.T) {
 	data, _ := json.Marshal(DefaultJobOptions())
-	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false,"embed_dubs":false}` {
+	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false,"embed_dubs":false,"file_exists":"keep","number_prefix":false,"download_dir":""}` {
 		t.Fatalf("json = %s", data)
 	}
 	if DefaultJobOptions().Validate() != nil {
@@ -305,5 +305,51 @@ func TestDecodeJobOptionsMetadata(t *testing.T) {
 	}
 	if _, err := DecodeJobOptions([]byte(`{"embed_tags": "maybe"}`)); err == nil || !strings.Contains(err.Error(), "embed_tags") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDecodeFileHandlingOptions(t *testing.T) {
+	opts, err := DecodeJobOptions([]byte(`{"file_exists": "ask", "number_prefix": true, "download_dir": "  D:\\Videos  "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.FileExists != FileExistsAsk || !opts.NumberPrefix || opts.DownloadDir != `D:\Videos` {
+		t.Errorf("opts %+v", opts)
+	}
+	// Absent fields keep what helpers before them did: number a clash, no prefix, the default folder
+	opts, err = DecodeJobOptions([]byte(`{"download_dir": null}`))
+	if err != nil || opts.FileExists != FileExistsKeep || opts.NumberPrefix || opts.DownloadDir != "" {
+		t.Errorf("defaults %+v, %v", opts, err)
+	}
+	if _, err := DecodeJobOptions([]byte(`{"file_exists": "overwrite"}`)); err == nil ||
+		err.Error() != "options.file_exists: Input should be 'ask', 'skip', 'replace' or 'keep'" {
+		t.Errorf("err = %v", err)
+	}
+	long := `{"download_dir": "` + strings.Repeat("d", MaxDownloadDirLength+1) + `"}`
+	if _, err := DecodeJobOptions([]byte(long)); err == nil || !strings.Contains(err.Error(), "download_dir") {
+		t.Errorf("long folder err = %v", err)
+	}
+	// The prefix is the queue's to set, never the request's
+	if opts, _ := DecodeJobOptions([]byte(`{"Prefix": "x", "prefix": "x"}`)); opts.Prefix != "" {
+		t.Errorf("prefix decoded: %q", opts.Prefix)
+	}
+}
+
+func TestDecodeResolveRequest(t *testing.T) {
+	for _, action := range ResolveActions {
+		got, err := DecodeResolveRequest([]byte(`{"action":"` + action + `"}`))
+		if err != nil || got != action {
+			t.Errorf("%s: %q, %v", action, got, err)
+		}
+	}
+	for body, want := range map[string]string{
+		`{}`:               "body.action: Field required",
+		`{"action":"ask"}`: "body.action: Input should be 'replace', 'skip' or 'keep'",
+		`{"action":1}`:     "body.action: Input should be 'replace', 'skip' or 'keep'",
+		``:                 "body: Field required",
+	} {
+		if _, err := DecodeResolveRequest([]byte(body)); err == nil || err.Error() != want {
+			t.Errorf("%q: err = %v, want %s", body, err, want)
+		}
 	}
 }

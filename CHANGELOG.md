@@ -9,6 +9,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Options:** When a file already exists chooses what a download does when its file is already
+  there: Ask (the default), Skip, Replace or Keep both. Replace swaps the new file in only once it
+  has fully downloaded, and only over that video's own earlier download: another video with the
+  same name, or a file VidGrab didn't save, is kept and the new one saved beside it.
+- **Popup:** A download whose file already exists waits with Replace, Skip and Keep both buttons,
+  and a playlist card with waiting videos has Replace all, Skip all and Keep all. A skipped
+  download says Already downloaded, and Open and Show in folder use the file that was there.
+- **Notifications:** One "A file needs a decision" notification when a download starts waiting,
+  and one per playlist however many of its videos wait.
+- **Options:** Number playlist files starts each playlist video's file name with its place in the
+  list, such as `07 - Title`, padded to the list's length.
+- **Options:** Download folder saves downloads somewhere other than Downloads, typed or picked
+  with Browse. A folder that is missing or can't be written to falls back to Downloads, and the
+  download's details say so.
+- **Helper:** Finished files are tagged with their video id in an NTFS stream
+  (`:vidgrab.id`), so Skip, Ask and Replace never mistake another video's file for this one's.
+- **Helper:** Jobs take `file_exists`, `number_prefix` and `download_dir` options, a `waiting`
+  status with `POST /jobs/{id}/resolve`, and `POST /pick-folder` shows the Windows folder window.
+  `/health` reports `file_handling` and `pick_folder`.
 - **Three-dot menu:** The Download with VidGrab item names the default it downloads with, and its
   chevron unfolds the presets to download as one of them instead. More options... opens the full
   download panel for that video.
