@@ -115,6 +115,18 @@ func (f *fakeFetcher) recorded() []fetchCall {
 	return append([]fetchCall(nil), f.calls...)
 }
 
+// listings returns the recorded playlist and channel listings, leaving out the single videos
+// the queue reads ahead while earlier jobs download.
+func (f *fakeFetcher) listings() []fetchCall {
+	var flat []fetchCall
+	for _, call := range f.recorded() {
+		if call.flat {
+			flat = append(flat, call)
+		}
+	}
+	return flat
+}
+
 // fakeTools reports a settable setup state. ytdlpOnly serves yt-dlp without ffmpeg, as a
 // setup whose ffmpeg step failed does; starts counts Start calls.
 type fakeTools struct {
@@ -756,7 +768,7 @@ func TestCreatePlaylistReusesCachedListing(t *testing.T) {
 	e.get(infoURL(playlistURL))
 	expectStatus(t, e.post("/jobs", map[string]any{"url": playlistURL}), 202)
 	expectStatus(t, e.post("/jobs", map[string]any{"url": playlistURL, "items": "2"}), 202)
-	if n := len(e.fetcher.recorded()); n != 1 {
+	if n := len(e.fetcher.listings()); n != 1 {
 		t.Fatalf("%d fetches, want 1", n)
 	}
 }
@@ -775,7 +787,7 @@ func TestCreatePlaylistListsOnlyItemsInRange(t *testing.T) {
 		t.Fatalf("info %v", body)
 	}
 	want := []fetchCall{{playlistURL, true, "1,3"}, {playlistURL, true, "1-1001"}, {playlistURL, true, "1-201"}}
-	if calls := e.fetcher.recorded(); !slices.Equal(calls, want) {
+	if calls := e.fetcher.listings(); !slices.Equal(calls, want) {
 		t.Fatalf("calls %v", calls)
 	}
 }
@@ -1135,6 +1147,26 @@ func TestInfoThenJobsLoadTheFetchedInfo(t *testing.T) {
 		if args := e.starter.proc(i).args; !slices.Contains(args, "--load-info-json") || slices.Contains(args, videoURL) {
 			t.Fatalf("job %s args %v", id, args)
 		}
+	}
+}
+
+func TestReadAheadStaysOutOfThePanelCache(t *testing.T) {
+	// Two downloads take the two slots, so the third video is read ahead
+	e := newEnv(t)
+	noSettle(e.queue)
+	e.starter.setFactory(func() *fakeProc { return newFakeProc([]string{progressLine}, 0, true) })
+	e.get(infoURL(videoURL))
+	for _, id := range videos[1:] {
+		e.createJob(map[string]any{"url": watchURL(id)})
+	}
+	third := watchURL(videos[3])
+	waitFor(t, func() bool { return slices.Contains(e.fetcher.recorded(), fetchCall{third, false, ""}) })
+	waitFor(t, func() bool { return len(held(e.queue)) == 1 })
+	if _, _, ok := e.server.cachedVideo(third, false); ok {
+		t.Fatal("the read ahead went into the panel's cache")
+	}
+	if _, _, ok := e.server.cachedVideo(videoURL, false); !ok {
+		t.Fatal("the panel's entry was pushed out")
 	}
 }
 
