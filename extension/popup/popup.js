@@ -274,11 +274,11 @@ function detailLines(job) {
     const ext = String(f.ext || "").toUpperCase();
     const out = outputContainer(options);
     const parts = [];
-    if (f.format_id) parts.push(f.format_id);
     if (ext) parts.push(out && ext !== out ? `${ext} > ${out}` : ext);
     const size = f.filesize > 0 ? format.bytes(f.filesize) : "";
     if (size) parts.push(f.size_approx ? `~${size}` : size);
-    if (parts.length) lines.push(["Format", parts.join(" · "), "yt-dlp format id, then the source container and size before any conversion"]);
+    const tip = size ? "Size before any conversion" + (f.size_approx ? ", estimated" : "") : "";
+    if (parts.length) lines.push(["File", parts.join(" · "), tip]);
   } else if (f === undefined) {
     // A helper older than 2.12.0 sends no format field at all
     lines.push(["Format", "Update the helper to see format details"]);
