@@ -765,11 +765,19 @@ func (q *JobQueue) downloadRoot(dir string) (root, warning string) {
 	if dir == "" {
 		return fallback, ""
 	}
-	if err := checkFolder(dir); err != nil {
+	// Clean first and refuse any ".." left over, so the folder checked and written to is exactly
+	// the one named. Clean resolves every ".." step in an absolute path, so this only turns away
+	// a relative path (refused anyway) or a folder name with two dots in a row
+	clean := filepath.Clean(dir)
+	err := errors.New(`contains ".."`)
+	if !strings.Contains(clean, "..") {
+		err = checkFolder(clean)
+	}
+	if err != nil {
 		log.Printf("jobs: cannot use download folder %s, using %s: %v", dir, fallback, err)
 		return fallback, fmt.Sprintf("Couldn't save to %s, so this was saved to %s instead", dir, fallback)
 	}
-	return filepath.Clean(dir), ""
+	return clean, ""
 }
 
 // checkFolder returns why dir can't take downloads: it is not an absolute path, is a device

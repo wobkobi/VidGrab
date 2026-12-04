@@ -348,7 +348,11 @@ func TestUnusableDownloadFolderFallsBackToDefault(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(t.TempDir(), "file.txt")
 	writeFile(t, file, "x")
-	for _, bad := range []string{filepath.Join(t.TempDir(), "missing"), "relative", file} {
+	dotted := filepath.Join(t.TempDir(), "a..b")
+	if err := os.Mkdir(dotted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{filepath.Join(t.TempDir(), "missing"), "relative", `..\up`, dotted, file} {
 		q, _ := titleQueue(t, dir, nil)
 		opts := defaults()
 		opts.DownloadDir = bad
@@ -359,6 +363,19 @@ func TestUnusableDownloadFolderFallsBackToDefault(t *testing.T) {
 		if filepath.Dir(str(job.Filepath)) != dir || job.Warning != want {
 			t.Fatalf("%s: job %+v", bad, job)
 		}
+	}
+}
+
+func TestDownloadFolderResolvesDotDotSteps(t *testing.T) {
+	// An absolute path's ".." steps are resolved, and the job saves to the folder they name
+	dir, chosen := t.TempDir(), t.TempDir()
+	q, _ := titleQueue(t, dir, nil)
+	opts := defaults()
+	opts.DownloadDir = filepath.Join(chosen, "sub") + `\..`
+	id := create(t, q, watchURL(videos[0]), opts)
+	waitFor(t, func() bool { return status(t, q, id) == "complete" })
+	if job := snapshot(t, q, id); str(job.Filepath) != filepath.Join(chosen, "Clip.mp4") || job.Warning != "" {
+		t.Fatalf("job %+v", job)
 	}
 }
 

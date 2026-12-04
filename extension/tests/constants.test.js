@@ -358,7 +358,7 @@ test("parseFolder accepts blank and full Windows paths only", () => {
   assert.equal(constants.parseFolder(`D:${bs}Videos`), `D:${bs}Videos`);
   assert.equal(constants.parseFolder(" e:/clips "), "e:/clips");
   assert.equal(constants.parseFolder(`${bs}${bs}server${bs}share`), `${bs}${bs}server${bs}share`);
-  for (const bad of ["Videos", "C:", "C:Videos", `${bs}${bs}server`, `${bs}Videos`, `C:${bs}a\nb`, `${bs}${bs}?${bs}C:${bs}V`, `${bs}${bs}.${bs}C:${bs}V`, "//?/C:/V", null, 5]) {
+  for (const bad of ["Videos", "C:", "C:Videos", `${bs}${bs}server`, `${bs}Videos`, `C:${bs}a\nb`, `${bs}${bs}?${bs}C:${bs}V`, `${bs}${bs}.${bs}C:${bs}V`, "//?/C:/V", `C:${bs}a${bs}..${bs}b`, "D:/a..b", null, 5]) {
     assert.equal(constants.parseFolder(bad), null, String(bad));
   }
   assert.equal(constants.parseFolder("C:/" + "a".repeat(constants.MAX_FOLDER_LENGTH)), null);

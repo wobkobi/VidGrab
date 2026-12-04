@@ -440,6 +440,9 @@ YTDL.constants = (function () {
     // "\\?\" and "\\.\" device paths look like network paths but skip Windows' path checks;
     // the helper refuses them too
     if (/^[\\/]{2}[?.][\\/]/.test(text)) return null;
+    // The helper turns away a folder with ".." in it, so say so here rather than letting the
+    // download fall back to Downloads
+    if (text.includes("..")) return null;
     return /^[a-z]:[\\/]/i.test(text) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(text) ? text : null;
   }
 
