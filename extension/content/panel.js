@@ -389,8 +389,15 @@ ${detail}`);
     // Before the metadata boxes, which read the clip it fills in
     const clipOk = clipValid();
     renderMetadata();
-    // Last, once the size, codec and container above have settled into options
-    fillSelect(ui.preset, PRESET_CHOICES, downloadPreset(options));
+    // Last, once the size, codec and container above have settled. Matched against what the
+    // controls show: under a max size the codec and container on screen, not the hidden choices
+    // kept for when it is turned off, and boxes the size or tab greys out as unticked (a clip's
+    // greyed boxes still count, since the clip is per video and never part of a preset).
+    const shown = { ...options, codec: ui.codec.value, container: ui.container.value };
+    for (const key of METADATA_KEYS) {
+      shown[key] = options[key] === true && !metadataBlocked(key, { ...options, clip_start: 0, clip_end: 0 });
+    }
+    fillSelect(ui.preset, PRESET_CHOICES, downloadPreset(shown));
     ui.preset.disabled = state.busy;
     if (ui.clipSection) {
       const playing = Boolean(playerVideo());

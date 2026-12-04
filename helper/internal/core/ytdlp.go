@@ -122,11 +122,12 @@ func VideoSummary(width, height int, fps float64, vcodec, acodec string) string 
 }
 
 // ConvertedSummary is the stream summary of a size-limited re-encode, such as
-// "720p, 30 fps, h264 950 kbps, aac 96 kbps" ("no sound" when audioKbps is 0).
+// "720p, up to 30 fps, h264 950 kbps, aac 96 kbps" ("no sound" when audioKbps is 0). fps is
+// the plan's cap, which a slower source stays under, hence "up to".
 func ConvertedSummary(height int, fps float64, codec string, videoKbps, audioKbps int) string {
 	parts := []string{strconv.Itoa(height) + "p"}
 	if fps > 0 {
-		parts = append(parts, strconv.FormatFloat(math.Round(fps*100)/100, 'f', -1, 64)+" fps")
+		parts = append(parts, "up to "+strconv.FormatFloat(math.Round(fps*100)/100, 'f', -1, 64)+" fps")
 	}
 	parts = append(parts, codec+" "+strconv.Itoa(videoKbps)+" kbps")
 	if audioKbps > 0 {
@@ -415,7 +416,7 @@ func summaryArgs(opts JobOptions) []string {
 // blankedTags are the fields --embed-metadata would write from the video's info, emptied when
 // Tags is off so the stream summary goes in alone. "comment" is left out: the summary sets it.
 var blankedTags = []string{"title", "date", "description", "synopsis", "purl", "artist", "genre",
-	"album", "album_artist", "composer", "track", "show", "episode_id"}
+	"album", "album_artist", "composer", "track", "disc", "show", "season_number", "episode_id", "episode_sort"}
 
 // PartsDirName is the folder inside each output folder that holds yt-dlp's intermediates
 // (.part streams, per-fragment pieces, .ytdl resume state, merge temps), so only finished

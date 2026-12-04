@@ -251,7 +251,7 @@ func TestSummaryText(t *testing.T) {
 	if got := VideoSummary(0, 0, 0, "", ""); got != "?x?, ? fps, unknown, none" {
 		t.Errorf("empty VideoSummary = %q", got)
 	}
-	if got := ConvertedSummary(720, 30, CodecH264, 950, 96); got != "720p, 30 fps, h264 950 kbps, aac 96 kbps" {
+	if got := ConvertedSummary(720, 30, CodecH264, 950, 96); got != "720p, up to 30 fps, h264 950 kbps, aac 96 kbps" {
 		t.Errorf("ConvertedSummary = %q", got)
 	}
 	if got := ConvertedSummary(480, 0, CodecAV1, 300, 0); got != "480p, av1 300 kbps, no sound" {

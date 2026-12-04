@@ -116,11 +116,13 @@ function syncPreset() {
 function applyPreset(value) {
   const options = constants.presetOptions(value);
   if (!options) return;
-  // Let the preset's container stand: updateDependentFields would put the one chosen before a
-  // max size back
-  const container = field("container");
-  container.disabled = false;
-  delete container.dataset.chosen;
+  // Let a video preset's container stand: updateDependentFields would put the one chosen before
+  // a max size back. An audio preset keeps that choice for when Type goes back to Video.
+  if ("container" in options) {
+    const container = field("container");
+    container.disabled = false;
+    delete container.dataset.chosen;
+  }
   for (const [key, on] of Object.entries(options)) {
     if (key === "max_size_mb") {
       field("max_size").value = constants.maxSizeChoice(on);
