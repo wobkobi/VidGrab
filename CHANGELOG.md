@@ -66,8 +66,9 @@ All notable changes to this project are documented here. The format follows
   of twice. A download started from the panel uses the details the panel just read, and one that
   checks for an existing file, dubbed audio or a max size downloads from what that check read.
 - **Helper:** Queued downloads read their details while others download, so each starts as soon
-  as a slot frees up. Two at most are read ahead, one at a time, and read-ahead pauses for a few
-  minutes when YouTube asks it to slow down.
+  as a slot frees up. The next four are read ahead, two at a time, and the popup shows a queued
+  one as Reading details or Ready. Read-ahead pauses for a few minutes when YouTube asks it to
+  slow down.
 - **Helper:** Setup and download errors say what to do: no internet or GitHub rate limiting
   during setup, a sign-in, age check, private or members-only video, Firefox's cookies locked by
   another profile, or a download folder it can't write to. The raw error stays in the details.

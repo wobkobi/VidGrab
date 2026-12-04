@@ -155,6 +155,9 @@ type JobView struct {
 	// Skipped is set on a job completed without downloading because its file already existed;
 	// Filepath is that file
 	Skipped bool `json:"skipped,omitempty"`
+	// Details is "reading" while a queued job's details are read ahead of its download and
+	// "ready" once they are held, left out otherwise (see prefetchLocked)
+	Details string `json:"details,omitempty"`
 }
 
 // Embedded lists the subtitles, audio languages and chapters a download embeds, for the
@@ -245,6 +248,9 @@ type job struct {
 	// skipped one is not tried again while the job stays queued; cleared when the job starts or
 	// leaves the queue (see dropPrefetchLocked).
 	prefetchTried bool
+	// details is where reading the queued job's details ahead stands, for the popup:
+	// DetailsReading, DetailsReady or "" (none held)
+	details string
 	// extracted is set once the current run's yt-dlp is past extracting the video (it printed
 	// its format or progress, or loaded the details instead); read-ahead waits for it (see
 	// prefetchLocked)
@@ -285,6 +291,7 @@ func (j *job) view() JobView {
 		Warning:    joinWarnings(j.dirWarning, j.warning),
 		Existing:   j.waitingFile(),
 		Skipped:    j.skipped && j.status == StatusComplete,
+		Details:    j.queuedDetails(),
 	}
 }
 
@@ -297,6 +304,14 @@ func joinWarnings(warnings ...string) string {
 		}
 	}
 	return strings.Join(set, "; ")
+}
+
+// queuedDetails returns the job's read-ahead state for a queued job, "" for any other status.
+func (j *job) queuedDetails() string {
+	if j.status != StatusQueued {
+		return ""
+	}
+	return j.details
 }
 
 // waitingFile returns the existing file a waiting job is waiting on, "" for any other status.
@@ -479,24 +494,27 @@ type JobQueue struct {
 	swept map[string]bool
 
 	// Read-ahead of queued jobs' details (see prefetchLocked). prefetches holds at most
-	// PrefetchKeep entries, read or being read; reading is the one read in flight, for
-	// readingJob. prefetchExit is non-nil while the read-ahead goroutine runs and closed once it
-	// has ended. prefetchGen counts clearPrefetched calls, so a read that started before a yt-dlp
+	// PrefetchKeep entries, read or being read. readers holds every read whose goroutine is
+	// alive, at most prefetchParallel, including reads dropped or taken by a run that have not
+	// ended yet. prefetchGen counts clearPrefetched calls, so a read that started before a yt-dlp
 	// update is not used after it. prefetchPausedUntil holds new reads back after a bot check or
 	// rate limit (see PrefetchBackoff). prefetchWindow is the window as last seen and
 	// prefetchSince when it last changed (see prefetchSettle, PrefetchSettle by default).
 	// prefetchWake calls prefetchLocked again once a read may start.
 	prefetchInfo        func(context.Context, string, bool) (map[string]any, time.Time, error)
 	prefetches          map[*job]*prefetch
-	reading             *prefetch
-	readingJob          *job
-	prefetchExit        chan struct{}
+	readers             map[*prefetch]bool
 	prefetchGen         uint64
 	prefetchPausedUntil time.Time
 	prefetchWindow      []*job
 	prefetchSince       time.Time
 	prefetchSettle      time.Duration
-	prefetchWake        *time.Timer
+	// prefetchDepth, prefetchParallel and prefetchKeep are PrefetchDepth, PrefetchParallel and
+	// PrefetchKeep, kept on the queue so tests can set them
+	prefetchDepth    int
+	prefetchParallel int
+	prefetchKeep     int
+	prefetchWake     *time.Timer
 }
 
 // cleanTarget is one video's partial files in one download folder.
@@ -522,13 +540,17 @@ func NewJobQueue(cfg QueueConfig) *JobQueue {
 		cachedVideo:  cfg.CachedVideoInfo,
 		encoder:      cfg.Encoder,
 
-		failedEncoders: map[string]bool{},
-		rename:         os.Rename,
-		owners:         map[string]ownerRecord{},
-		swept:          map[string]bool{},
-		prefetchInfo:   cfg.PrefetchInfo,
-		prefetches:     map[*job]*prefetch{},
-		prefetchSettle: PrefetchSettle,
+		failedEncoders:   map[string]bool{},
+		rename:           os.Rename,
+		owners:           map[string]ownerRecord{},
+		swept:            map[string]bool{},
+		prefetchInfo:     cfg.PrefetchInfo,
+		prefetches:       map[*job]*prefetch{},
+		readers:          map[*prefetch]bool{},
+		prefetchSettle:   PrefetchSettle,
+		prefetchDepth:    PrefetchDepth,
+		prefetchParallel: PrefetchParallel,
+		prefetchKeep:     PrefetchKeep,
 	}
 	if q.groupLimit <= 0 {
 		q.groupLimit = DefaultGroupLimit
@@ -1271,20 +1293,22 @@ func (q *JobQueue) SetConcurrency(concurrency int) {
 // Hold keeps queued jobs from starting until the returned release function is called (used
 // while yt-dlp is replaced). Holds nest; calling one release function twice is harmless.
 //
-// No new read-ahead starts while held, and details already read are kept. A read in flight for
-// a queued job is cancelled, and Hold returns only once its yt-dlp has exited, so an update
-// never meets a yt-dlp.exe in use. A read a starting job has already taken belongs to that run
+// No new read-ahead starts while held, and details already read are kept. Reads in flight for
+// queued jobs are cancelled, and Hold returns only once their yt-dlp has exited, along with any
+// read dropped earlier that is still ending, so an update never meets a yt-dlp.exe in use. A read a starting job has already taken belongs to that run
 // and is not waited for: the update is refused anyway while a download runs.
 func (q *JobQueue) Hold() (release func()) {
 	q.mu.Lock()
 	q.holds++
-	var exit chan struct{}
-	if q.reading != nil && q.prefetches[q.readingJob] == q.reading {
-		exit = q.prefetchExit
-	}
 	q.prefetchLocked()
+	var exits []chan struct{}
+	for p := range q.readers {
+		if p.dropped {
+			exits = append(exits, p.exit)
+		}
+	}
 	q.mu.Unlock()
-	if exit != nil {
+	for _, exit := range exits {
 		<-exit
 	}
 	var once sync.Once
@@ -1339,7 +1363,7 @@ func (q *JobQueue) WaitIdle(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
 		q.mu.Lock()
-		idle := q.runners == 0 && q.prefetchExit == nil
+		idle := q.runners == 0 && len(q.readers) == 0
 		q.mu.Unlock()
 		if idle {
 			return true

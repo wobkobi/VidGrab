@@ -129,6 +129,15 @@ func noSettle(q *JobQueue) *JobQueue {
 	return q
 }
 
+// serial reads two jobs ahead, one at a time, the counts the tests of read-ahead's rules are
+// written for; TestPrefetchReadsAheadTwoAtATime covers the defaults.
+func serial(q *JobQueue) *JobQueue {
+	q.mu.Lock()
+	q.prefetchDepth, q.prefetchParallel, q.prefetchKeep = 2, 1, 4
+	q.mu.Unlock()
+	return q
+}
+
 // progressLine is the first download progress, which tells read-ahead the run is past its
 // extraction.
 const progressLine = `YTDLP_PROGRESS {"status": "downloading", "_percent": 1.0}`
@@ -204,7 +213,7 @@ func waitAll(t *testing.T, q *JobQueue, jobs []string, want string) {
 func TestPrefetchReadsTheNextTwoOneAtATime(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	queueVideos(t, q, defaults(), videos...)
 	waitFor(t, func() bool { return starter.count() == 1 && len(reader.recorded()) == 1 })
 	settled()
@@ -236,11 +245,61 @@ func TestPrefetchReadsTheNextTwoOneAtATime(t *testing.T) {
 	reader.release <- struct{}{}
 }
 
+func TestPrefetchReadsAheadTwoAtATime(t *testing.T) {
+	// The defaults: the next PrefetchDepth jobs, PrefetchParallel reads at once, each job's view
+	// saying where its read stands
+	reader := newReader(true)
+	starter := progressStarter()
+	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	ids := queueVideos(t, q, defaults(), videos...)
+	details := func(id string) string {
+		view, err := q.Snapshot(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view.Details
+	}
+	waitFor(t, func() bool { return starter.count() == 1 && len(reader.recorded()) == PrefetchParallel })
+	settled()
+	if calls := reader.recorded(); len(calls) != 2 || !slices.Contains(calls, watchURL(videos[1])) || !slices.Contains(calls, watchURL(videos[2])) {
+		t.Fatalf("reads %v, want the next two jobs' at once", calls)
+	}
+	if got := []string{details(ids[0]), details(ids[1]), details(ids[2]), details(ids[3])}; !slices.Equal(got,
+		[]string{"", DetailsReading, DetailsReading, ""}) {
+		t.Fatalf("details %q while the first two reads run", got)
+	}
+	// A finished read frees its place for the last job
+	reader.release <- struct{}{}
+	waitFor(t, func() bool { return len(reader.recorded()) == 3 })
+	reader.release <- struct{}{}
+	reader.release <- struct{}{}
+	waitFor(t, func() bool {
+		return details(ids[1]) == DetailsReady && details(ids[2]) == DetailsReady && details(ids[3]) == DetailsReady
+	})
+	for _, id := range ids[1:] {
+		if d := details(id); d != DetailsReady {
+			t.Fatalf("details %q once read, want ready", d)
+		}
+	}
+	reader.mu.Lock()
+	most := reader.maxInFlight
+	reader.mu.Unlock()
+	if most != PrefetchParallel {
+		t.Fatalf("%d reads at once, want %d", most, PrefetchParallel)
+	}
+	// The job that starts takes its details and stops reporting them
+	starter.proc(0).finish(0)
+	waitFor(t, func() bool { return starter.count() == 2 })
+	if h := held(q); len(h) != 2 || h[watchURL(videos[1])] || details(ids[1]) != "" {
+		t.Fatalf("held %v, details %q after the second job started", h, details(ids[1]))
+	}
+}
+
 func TestPrefetchWaitsForTheRunningJobsExtraction(t *testing.T) {
 	// A run still extracting its video gets no read beside it
 	reader := newReader(false)
 	starter := newBlockingStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return starter.count() == 1 })
 	settled()
@@ -275,7 +334,7 @@ func TestQueuedJobStartsFromItsPrefetch(t *testing.T) {
 	var fetches atomic.Int32
 	reader := newReader(false)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches))))
 	opts := defaults()
 	opts.FileExists = core.FileExistsAsk
 	ids := queueVideos(t, q, opts, videos[0], videos[1])
@@ -301,7 +360,7 @@ func TestJobWaitsForItsPrefetchInFlight(t *testing.T) {
 	var fetches atomic.Int32
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	starter.proc(0).finish(0)
@@ -321,7 +380,7 @@ func TestJobWaitsForItsPrefetchInFlight(t *testing.T) {
 func TestPauseWhileWaitingForPrefetchStopsTheRead(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	starter.proc(0).finish(0)
@@ -340,7 +399,7 @@ func TestJobDoesNotWaitOnAReadUnderOtherCookies(t *testing.T) {
 	// it is cancelled rather than waited for
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	settings := core.DefaultSettings()
@@ -372,7 +431,7 @@ func TestPrefetchFreedWhenTheJobLeavesTheQueue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := newReader(true)
 			starter := progressStarter()
-			q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+			q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 			ids := queueVideos(t, q, defaults(), videos[0], videos[1], videos[2])
 			url := watchURL(videos[1])
 			waitFor(t, func() bool { return len(reader.recorded()) == 1 })
@@ -401,7 +460,7 @@ func TestFinishedReadIsKeptWhenAnEarlierJobComesBack(t *testing.T) {
 	// so toggling never reads it again
 	reader := newReader(false)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos...)
 	waitFor(t, func() bool { return len(held(q)) == 2 })
 	if _, err := q.Pause(ids[1]); err != nil {
@@ -417,7 +476,7 @@ func TestFinishedReadIsKeptWhenAnEarlierJobComesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := reader.readsOf(watchURL(videos[3])); n != 1 || len(held(q)) > PrefetchKeep {
+	if n := reader.readsOf(watchURL(videos[3])); n != 1 || len(held(q)) > q.prefetchKeep {
 		t.Fatalf("the last job was read %d times, held %v", n, held(q))
 	}
 }
@@ -436,10 +495,10 @@ func TestPrefetchSkipsJobsThatEndAtTheirFile(t *testing.T) {
 			}
 			reader := &slowReader{delay: 300 * time.Millisecond}
 			starter := progressStarter()
-			q := noSettle(makeQueue(t, dir, starter, withConcurrency(0), func(c *QueueConfig) {
+			q := serial(noSettle(makeQueue(t, dir, starter, withConcurrency(0), func(c *QueueConfig) {
 				c.TitleLookup = titleByID
 				c.PrefetchInfo = reader.read
-			}))
+			})))
 			var jobs []string
 			for _, id := range ids {
 				jobs = append(jobs, create(t, q, watchURL(id), policy(name)))
@@ -469,7 +528,7 @@ func TestWaitingJobKeepsItsDetailsForTheDecision(t *testing.T) {
 	reader := newReader(false)
 	starter := progressStarter()
 	var fetches atomic.Int32
-	q := noSettle(makeQueue(t, dir, starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches)))
+	q := serial(noSettle(makeQueue(t, dir, starter, withConcurrency(1), withReader(reader), countVideoInfo(&fetches))))
 	first := create(t, q, watchURL(videos[0]), defaults())
 	waiting := create(t, q, watchURL(videos[1]), policy(core.FileExistsAsk))
 	last := create(t, q, watchURL(videos[2]), defaults())
@@ -501,7 +560,7 @@ func TestStalePrefetchIsNotUsed(t *testing.T) {
 				return loadableRaw(), time.Now().Add(-age), nil
 			}
 			starter := progressStarter()
-			q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+			q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 			queueVideos(t, q, defaults(), videos[0], videos[1])
 			waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 			waitFor(t, func() bool { return len(held(q)) == 0 })
@@ -548,7 +607,7 @@ func TestCookiesChangeReadsAgainUnderTheNewSetting(t *testing.T) {
 	withChildTemp(t)
 	reader := newReader(false)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return held(q)[watchURL(videos[1])] })
 	settings := core.DefaultSettings()
@@ -576,7 +635,7 @@ func TestPrefetchErrorLeavesJobWorking(t *testing.T) {
 		return nil, time.Time{}, &core.YtDlpError{Message: "ERROR: [youtube] abc: Video unavailable"}
 	}
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1], videos[2])
 	// Both jobs in the window are tried once each, and neither again
 	waitFor(t, func() bool { return len(reader.recorded()) == 2 })
@@ -599,7 +658,7 @@ func TestBotCheckPausesPrefetch(t *testing.T) {
 		return nil, time.Time{}, &core.YtDlpError{Message: "Sign in to confirm you're not a bot"}
 	}
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	queueVideos(t, q, defaults(), videos...)
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	settled()
@@ -657,7 +716,7 @@ func TestThrottled(t *testing.T) {
 func TestNoPrefetchWithoutARunningDownload(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(0), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(0), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1], videos[2])
 	settled()
 	if n := len(reader.recorded()); n != 0 {
@@ -676,7 +735,7 @@ func TestNoPrefetchWithoutARunningDownload(t *testing.T) {
 func TestPrefetchDoesNotCountAsBusy(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	if _, err := q.Pause(ids[1]); err != nil {
@@ -694,13 +753,13 @@ func TestPrefetchDoesNotCountAsBusy(t *testing.T) {
 func TestHoldPausesPrefetchAndUpdateClearsIt(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(2), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(2), withReader(reader))))
 	queueVideos(t, q, defaults(), videos...)
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	// Hold returns only once the read in flight it cancelled has stopped
 	release := q.Hold()
 	q.mu.Lock()
-	running := q.prefetchExit != nil
+	running := len(q.readers) != 0
 	q.mu.Unlock()
 	if !reader.wasCancelled(watchURL(videos[2])) || len(held(q)) != 0 || running {
 		t.Fatalf("cancelled %v, held %v, still reading %v", reader.cancelled, held(q), running)
@@ -728,7 +787,7 @@ func TestHoldPausesPrefetchAndUpdateClearsIt(t *testing.T) {
 func TestHoldDoesNotWaitForAReadItsRunTook(t *testing.T) {
 	reader := newReader(true)
 	starter := progressStarter()
-	q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+	q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 	ids := queueVideos(t, q, defaults(), videos[0], videos[1])
 	waitFor(t, func() bool { return len(reader.recorded()) == 1 })
 	starter.proc(0).finish(0)
@@ -748,7 +807,7 @@ func TestHoldDoesNotWaitForAReadItsRunTook(t *testing.T) {
 
 func TestPauseAllStartsNoReads(t *testing.T) {
 	// The popup's Pause all pauses queued jobs in order, then the running one; with the
-	// default PrefetchSettle the moving window starts nothing past the first read
+	// default PrefetchSettle the moving window starts nothing past the first reads
 	const n = 30
 	reader := &slowReader{delay: time.Hour}
 	starter := progressStarter()
@@ -757,7 +816,7 @@ func TestPauseAllStartsNoReads(t *testing.T) {
 	for _, id := range fakeIDs(n) {
 		jobs = append(jobs, create(t, q, watchURL(id), defaults()))
 	}
-	waitFor(t, func() bool { return reader.calls.Load() == 1 })
+	waitFor(t, func() bool { return reader.calls.Load() == PrefetchParallel })
 	for _, id := range jobs[1:] {
 		if _, err := q.Pause(id); err != nil {
 			t.Fatal(err)
@@ -769,7 +828,7 @@ func TestPauseAllStartsNoReads(t *testing.T) {
 	}
 	waitFor(t, func() bool { return q.WaitIdle(0) })
 	time.Sleep(PrefetchSettle + 100*time.Millisecond)
-	if reader.calls.Load() != 1 {
+	if reader.calls.Load() != PrefetchParallel {
 		t.Fatalf("pause all started %d reads", reader.calls.Load())
 	}
 }
@@ -782,7 +841,7 @@ func TestSettlingRunKeepsTheNextJobsRead(t *testing.T) {
 		func() {
 			reader := newReader(false)
 			starter := progressStarter()
-			q := noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader)))
+			q := serial(noSettle(makeQueue(t, t.TempDir(), starter, withConcurrency(1), withReader(reader))))
 			ids := queueVideos(t, q, defaults(), videos...)
 			waitFor(t, func() bool { return len(held(q)) == 2 })
 			stop, done := make(chan struct{}), make(chan struct{})
@@ -816,7 +875,7 @@ func TestSettlingRunKeepsTheNextJobsRead(t *testing.T) {
 
 func TestPrefetchStress(t *testing.T) {
 	// Random actions against a queue with fast reads, for the race detector and the holding's
-	// invariants: within PrefetchKeep, only queued or waiting jobs, one read at a time
+	// invariants: within PrefetchKeep, only queued or waiting jobs, at most PrefetchParallel reads at once
 	if testing.Short() {
 		t.Skip("stress")
 	}
@@ -896,7 +955,7 @@ func TestPrefetchStress(t *testing.T) {
 				_, _ = q.Resolve(pick(r), core.FileExistsReplace)
 			}
 			q.mu.Lock()
-			if len(q.prefetches) > PrefetchKeep {
+			if len(q.prefetches) > q.prefetchKeep {
 				violations.Add(1)
 			}
 			for j, p := range q.prefetches {
@@ -920,10 +979,10 @@ func TestPrefetchStress(t *testing.T) {
 		t.Fatal("queue not idle after Shutdown")
 	}
 	q.mu.Lock()
-	left, exit, wake := len(q.prefetches), q.prefetchExit, q.prefetchWake
+	left, exit, wake := len(q.prefetches), len(q.readers) != 0, q.prefetchWake
 	q.mu.Unlock()
-	if left != 0 || exit != nil || wake != nil || reader.maxSeen.Load() > 1 || violations.Load() != 0 || reader.inFlight.Load() != 0 {
+	if left != 0 || exit || wake != nil || reader.maxSeen.Load() > PrefetchParallel || violations.Load() != 0 || reader.inFlight.Load() != 0 {
 		t.Fatalf("left %d, reading %v, wake %v, most at once %d, violations %d, in flight %d",
-			left, exit != nil, wake != nil, reader.maxSeen.Load(), violations.Load(), reader.inFlight.Load())
+			left, exit, wake != nil, reader.maxSeen.Load(), violations.Load(), reader.inFlight.Load())
 	}
 }
