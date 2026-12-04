@@ -5,7 +5,13 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
-## [2.13.1] - 2026-12-04
+## [2.14.0] - 2026-12-04
+
+### Added
+
+- **Three-dot menu:** The Download with VidGrab item names the default it downloads with, and its
+  chevron unfolds the presets to download as one of them instead. More options... opens the full
+  download panel for that video.
 
 ### Fixed
 

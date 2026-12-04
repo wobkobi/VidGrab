@@ -15,7 +15,7 @@ The download runs in the helper, so you can leave the page or close the tab once
 
 ## Three-dot menu
 
-On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). It downloads with your default options; a notice in the bottom-left corner confirms it and progress is in the popup.
+On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end unfolds the presets (Standard, Movie, Music / podcast and the rest) to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
 
 ## Playlists
 

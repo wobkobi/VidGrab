@@ -4,7 +4,7 @@
 .yt-dl-split,
 .yt-dl-list-btn,
 .yt-dl-panel,
-.yt-dl-menu-item,
+.yt-dl-menu,
 .yt-dl-toast {
   --yt-dl-fb-text: #0f0f0f;
   --yt-dl-fb-text-2: #606060;
@@ -37,7 +37,7 @@
 html[dark] .yt-dl-split,
 html[dark] .yt-dl-list-btn,
 html[dark] .yt-dl-panel,
-html[dark] .yt-dl-menu-item,
+html[dark] .yt-dl-menu,
 html[dark] .yt-dl-toast {
   --yt-dl-fb-text: #f1f1f1;
   --yt-dl-fb-text-2: #aaa;
@@ -711,6 +711,104 @@ html[dark] .yt-dl-panel {
 .yt-dl-menu-item:focus-visible {
   background: var(--yt-dl-chip-hover);
   outline: none;
+}
+
+/* Never wider than YouTube's menu: a long default name ellipsises instead of adding a
+   horizontal scrollbar */
+.yt-dl-menu {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.yt-dl-menu-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Main row: label with the default's name under it, chevron at the far end */
+.yt-dl-menu-main {
+  min-height: 48px;
+  padding-right: 8px;
+}
+
+.yt-dl-menu-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.yt-dl-menu-sub {
+  color: var(--yt-dl-text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.yt-dl-menu-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--yt-dl-text-2);
+}
+
+.yt-dl-menu-chevron:hover,
+.yt-dl-menu-chevron:focus-visible {
+  background: var(--yt-dl-chip-hover);
+  color: var(--yt-dl-text);
+  outline: none;
+}
+
+.yt-dl-menu-chevron-icon {
+  width: 20px;
+  height: 20px;
+  transition: transform 0.15s ease;
+}
+
+.yt-dl-menu-open .yt-dl-menu-chevron-icon {
+  transform: rotate(180deg);
+}
+
+/* Unfolded choices: preset names line up with the main label (16px padding + 24px icon +
+   12px gap), set off from the rest of YouTube's menu by a rule underneath */
+.yt-dl-menu-choices {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--yt-dl-line);
+  margin-bottom: 4px;
+}
+
+.yt-dl-menu-choices[hidden] {
+  display: none;
+}
+
+.yt-dl-menu-choice {
+  padding-left: 52px;
+  padding-right: 16px;
+}
+
+.yt-dl-menu-choice-label {
+  flex: 1;
+}
+
+.yt-dl-menu-tag {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--yt-dl-chip);
+  color: var(--yt-dl-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.yt-dl-menu-more {
+  padding-right: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yt-dl-menu-chevron-icon {
+    transition: none;
+  }
 }
 
 /* Bottom-left notice after a menu download, in the same place as YouTube's toasts */
