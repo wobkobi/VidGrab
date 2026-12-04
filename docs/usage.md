@@ -9,6 +9,7 @@ A split button sits next to Like (on Shorts, in the action bar).
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
 - **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times, a [preset](#presets) beside the Video and Audio tabs, and an **Extras** row holding the [metadata](#metadata). **Save as default** changes what the main button does.
+- **Played from a playlist** (a watch page with `&list=` in its address), the panel also has a **Download the whole playlist** link, which turns it into that playlist's panel (see [Playlists](#playlists)). Mixes don't have it, since they never end.
 - **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
 The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
@@ -17,13 +18,19 @@ The download runs in the helper, so you can leave the page or close the tab once
 
 On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end (or the Right arrow key) unfolds the presets (Standard, Movie, Music / podcast and the rest), each with what it downloads under its name, to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
 
+A playlist card's menu has **Download playlist...** instead, which opens the panel for the whole playlist. There is no one-click download for a whole list, so you always see how many videos it has and can pick a range. Mix cards get no item.
+
 ## Playlists
 
-A **Download playlist** button in the page header opens the panel in list mode.
+A **Download playlist** button in the page header opens the panel in list mode. The same panel opens from **Download playlist...** in a playlist card's three-dot menu, and from **Download the whole playlist** in a video's panel while it plays from a playlist.
 
 - Choose all items or a range such as `1-10,15`.
 - Quality is a maximum; items that don't reach it download at their best.
 - The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger playlist queues the first 1000 and says where the rest start. Both limits are in Options.
+
+## Right-click a link
+
+Right-click any link to a YouTube video or Short, on any site (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`), and choose **Download with VidGrab**. It downloads that video with your default options and shows a notification saying "Downloading" and the title, or why it couldn't start (the helper isn't installed or is out of date, or it refused the download). A watch link that also names a playlist downloads just the video; links to a playlist page get no item.
 
 ## Clips
 

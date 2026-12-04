@@ -349,12 +349,13 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   // Page detection
 
   /**
-   * Classify a YouTube URL and derive the canonical URL sent to the backend.
+   * Classify a YouTube URL and derive the canonical URL sent to the backend. A watch page
+   * played from a playlist also carries that playlist's URL in `listUrl`.
    * @param {string} [href] - URL to classify; defaults to the current page.
-   * @returns {{type: "watch"|"shorts"|"playlist"|"other", url: string|null, videoId: string|null, href: string}} Page description.
+   * @returns {{type: "watch"|"shorts"|"playlist"|"other", url: string|null, videoId: string|null, listUrl: string|null, href: string}} Page description.
    */
   content.detectPage = function (href = location.href) {
-    const page = { type: "other", url: null, videoId: null, href };
+    const page = { type: "other", url: null, videoId: null, listUrl: null, href };
     let parsed;
     try {
       parsed = new URL(href);
@@ -367,7 +368,8 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     if (path === "/watch") {
       const id = parsed.searchParams.get("v");
       if (id && /^[\w-]{11}$/.test(id)) {
-        return { ...page, type: "watch", videoId: id, url: `${origin}/watch?v=${id}` };
+        const listUrl = YTDL.constants.playlistUrl(parsed.searchParams.get("list"));
+        return { ...page, type: "watch", videoId: id, url: `${origin}/watch?v=${id}`, listUrl };
       }
       return page;
     }

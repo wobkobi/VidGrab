@@ -54,6 +54,16 @@ All notable changes to this project are documented here. The format follows
   Error when the row shows a shorter message. Both can be selected and copied.
 - **Helper:** `DELETE /jobs/{id}` forgets one finished job and deletes a failed or cancelled
   one's partial files, and `/health` reports `remove_job`.
+- **Panel:** On a video played from a playlist, the panel has a Download the whole playlist
+  link that turns it into the playlist's panel, as the playlist page's button opens it. Mixes
+  don't get it.
+- **Three-dot menu:** Playlist cards have a Download playlist... item that opens the panel for
+  the whole playlist. Mixes still get no item.
+- **Right-click menu:** Download with VidGrab on any link to a YouTube video or Short, on any
+  site, downloads it with your defaults. A watch link from a playlist downloads just that video;
+  playlist links get no item.
+- **Installing:** The add-on adds the `menus` permission for the right-click item, which Firefox
+  may ask you to allow when it updates.
 
 ### Changed
 

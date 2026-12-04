@@ -348,7 +348,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
         return;
       }
       if (!url) return;
-      content.panel.open({ anchor: arrow, url, mode: "video" });
+      // A watch page played from a playlist offers the whole list too (Shorts never carry one)
+      const page = content.page;
+      const listUrl = page.type === "watch" && page.videoId === videoId ? page.listUrl : null;
+      content.panel.open({ anchor: arrow, url, mode: "video", listUrl });
     });
 
     const offJobs = content.on("jobs", () => {

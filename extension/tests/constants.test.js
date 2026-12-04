@@ -373,3 +373,68 @@ test("a job waiting for a decision counts as active", () => {
   assert.ok(constants.ACTIVE_STATUSES.includes("waiting"));
   assert.equal(constants.STATUS_LABELS.waiting, "File already exists");
 });
+
+test("videoLink finds the video in watch, Shorts and youtu.be links", () => {
+  const watch = (id) => ({videoId: id, url: `https://www.youtube.com/watch?v=${id}`});
+  const short = (id) => ({videoId: id, url: `https://www.youtube.com/shorts/${id}`});
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=42s"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("http://m.youtube.com/watch?v=dQw4w9WgXcQ"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://youtu.be/dQw4w9WgXcQ?si=abc&t=10"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/shorts/aBc-_12345Z?feature=share"), short("aBc-_12345Z"));
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/shorts/aBc-_12345Z/"), short("aBc-_12345Z"));
+});
+
+test("videoLink downloads just the video from a watch link in a list", () => {
+  const link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabcdefghijklmnop&index=3";
+  assert.deepEqual(constants.videoLink(link), {videoId: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"});
+});
+
+test("videoLink rejects playlists, other pages and other sites", () => {
+  for (const bad of [
+    "https://www.youtube.com/playlist?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/watch?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/watch?v=short",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQx",
+    "https://www.youtube.com/@channel",
+    "https://www.youtube.com/shorts/",
+    "https://www.youtube.com/shorts/dQw4w9WgXcQ/extra",
+    "https://youtu.be/",
+    "https://youtu.be/bad!id12345",
+    "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+    "https://example.com/?u=https://youtu.be/dQw4w9WgXcQ",
+    "ftp://youtu.be/dQw4w9WgXcQ",
+    "about:blank",
+    "not a url",
+    "",
+    null,
+    undefined,
+  ]) {
+    assert.equal(constants.videoLink(bad), null, String(bad));
+  }
+});
+
+test("videoLink turns live and embed links into watch links", () => {
+  const watch = {videoId: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"};
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/live/dQw4w9WgXcQ?si=abc"), watch);
+  assert.deepEqual(constants.videoLink("https://m.youtube.com/live/dQw4w9WgXcQ/"), watch);
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/embed/dQw4w9WgXcQ?start=30&list=PLabcdefghijklmnop"), watch);
+  for (const bad of [
+    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    "https://www.youtube.com/embed/videoseries?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/live/",
+    "https://www.youtube.com/live/dQw4w9WgXcQ/extra",
+  ]) {
+    assert.equal(constants.videoLink(bad), null, bad);
+  }
+});
+
+test("playlistUrl builds playlist pages but not for mixes or queues", () => {
+  assert.equal(constants.playlistUrl("PLabc_def-123"), "https://www.youtube.com/playlist?list=PLabc_def-123");
+  assert.equal(constants.playlistUrl("WL"), "https://www.youtube.com/playlist?list=WL");
+  for (const bad of ["RDdQw4w9WgXcQ", "RDMM", "TLGGabcdefghijkl", "", "PL bad", "PL&x=1", null, undefined, 5]) {
+    assert.equal(constants.playlistUrl(bad), null, String(bad));
+  }
+});
