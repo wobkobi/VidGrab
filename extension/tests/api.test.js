@@ -76,3 +76,11 @@ test("requests go to the port the native host reported", async () => {
     assert.equal(api.baseUrl(), "http://127.0.0.1:18956");
   }
 });
+
+test("removeJob deletes one job by its encoded id", async () => {
+  const calls = stubFetch(200, {removed: 1});
+  const res = await api.removeJob("a/b");
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].init.method, "DELETE");
+  assert.ok(calls[0].url.endsWith("/jobs/a%2Fb"));
+});

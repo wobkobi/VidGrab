@@ -22,7 +22,7 @@ const NOTIFICATION_PREFIX = "ytdl-job:";
 const GROUP_NOTIFICATION_PREFIX = "ytdl-group:";
 const NO_TOKEN_ERROR = "Could not get the backend key from the VidGrab helper. Run the helper once and restart Firefox.";
 const FOREIGN_ERROR = "Another program is using the helper's port and is not the VidGrab helper.";
-const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal"]);
+const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal", "remove"]);
 const ACTIVE = new Set(constants.ACTIVE_STATUSES);
 
 // `code` names a known failure the UI handles specially (constants.HELPER_MISSING), with
@@ -585,7 +585,10 @@ const HANDLERS = {
     if (!isText(message.id)) return {ok: false, error: "Missing job id", status: 400};
     if (!JOB_ACTIONS.has(message.action)) return {ok: false, error: "Unknown action", status: 400};
     if (message.action === "open" || message.action === "reveal") await allowForeground();
-    const res = await withBackend(() => api.jobAction(message.id, message.action));
+    // Remove is DELETE /jobs/{id}, which answers without a job since it is gone
+    const res = await withBackend(() =>
+      message.action === "remove" ? api.removeJob(message.id) : api.jobAction(message.id, message.action),
+    );
     if (!res.ok) return res;
     poll();
     return {ok: true, data: {job: res.data && res.data.job}};

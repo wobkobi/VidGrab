@@ -26,6 +26,15 @@ All notable changes to this project are documented here. The format follows
   because converting it to AAC failed.
 - **Helper:** `POST /setup` retries a failed tool setup, and `/health` reports `setup_retry` and
   the raw setup error as `tools.detail`. Jobs carry a `warning` when they took a fallback.
+- **Popup:** Playlist cards have Pause all and Resume all, shown while some of their videos can
+  be paused or resumed.
+- **Popup:** A × on a finished, failed or cancelled download removes just that one from the list,
+  including a single video inside a playlist card. Needs the helper's new route; older helpers
+  don't show it.
+- **Popup:** A download's details show the file it was Saved as, and a failed one's full yt-dlp
+  Error when the row shows a shorter message. Both can be selected and copied.
+- **Helper:** `DELETE /jobs/{id}` forgets one finished job and deletes a failed or cancelled
+  one's partial files, and `/health` reports `remove_job`.
 
 ### Changed
 

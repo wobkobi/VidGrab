@@ -696,6 +696,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /jobs", handlerFunc(s.handleCreateJobs))
 	mux.Handle("GET /jobs", handlerFunc(s.handleListJobs))
 	mux.Handle("DELETE /jobs", handlerFunc(s.handleClearJobs))
+	mux.Handle("DELETE /jobs/{id}", handlerFunc(s.handleRemoveJob))
 	mux.Handle("POST /jobs/{id}/{action}", handlerFunc(s.handleJobAction))
 	mux.Handle("PUT /settings", handlerFunc(s.handlePutSettings))
 	mux.Handle("POST /update", handlerFunc(s.handleUpdate))
@@ -739,8 +740,10 @@ type healthBody struct {
 	AutoUpdate      bool               `json:"auto_update"`
 	Tools           system.ToolsStatus `json:"tools"`
 	// SetupRetry tells the add-on POST /setup exists, so it can offer to retry a failed setup
-	SetupRetry bool   `json:"setup_retry"`
-	Proof      string `json:"proof,omitempty"`
+	SetupRetry bool `json:"setup_retry"`
+	// RemoveJob tells the add-on DELETE /jobs/{id} exists, so it can show a row's remove button
+	RemoveJob bool   `json:"remove_job"`
+	Proof     string `json:"proof,omitempty"`
 }
 
 func (s *Server) handleHealth(r *http.Request) (int, any, error) {
@@ -770,6 +773,7 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 		AutoUpdate:      settings.AutoUpdate,
 		Tools:           s.cfg.Tools.Status(),
 		SetupRetry:      true,
+		RemoveJob:       true,
 	}
 	if s.cfg.Token != "" && nonce != "" {
 		body.Proof = auth.Proof(s.cfg.Token, nonce)
@@ -879,6 +883,13 @@ func (s *Server) handleClearJobs(r *http.Request) (int, any, error) {
 		return 0, nil, err
 	}
 	return http.StatusOK, map[string]any{"removed": s.queue.ClearFinished(failed)}, nil
+}
+
+func (s *Server) handleRemoveJob(r *http.Request) (int, any, error) {
+	if err := s.queue.Remove(r.PathValue("id")); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"removed": 1}, nil
 }
 
 func (s *Server) handleJobAction(r *http.Request) (int, any, error) {

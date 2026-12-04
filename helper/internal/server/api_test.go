@@ -966,6 +966,36 @@ func TestClearFinished(t *testing.T) {
 	expectStatus(t, e.do("DELETE", "/jobs?finished=yes", nil, nil), 200)
 }
 
+func TestRemoveJob(t *testing.T) {
+	e := newEnv(t)
+	if body := e.get("/health").json(t); body["remove_job"] != true {
+		t.Fatalf("remove_job = %v", body["remove_job"])
+	}
+	id := e.createJob(map[string]any{"url": videoURL})
+	waitFor(t, func() bool { return e.starter.count() == 1 })
+	active := e.do("DELETE", "/jobs/"+id, nil, nil)
+	expectStatus(t, active, 409)
+	if active.json(t)["error"] != "Cannot remove a downloading download" {
+		t.Fatalf("body %s", active.body)
+	}
+	expectStatus(t, e.post("/jobs/"+id+"/cancel", nil), 200)
+	if !e.queue.WaitIdle(3 * time.Second) {
+		t.Fatal("runner still alive")
+	}
+	resp := e.do("DELETE", "/jobs/"+id, nil, nil)
+	if string(resp.body) != "{\"removed\":1}\n" {
+		t.Fatalf("body %q", resp.body)
+	}
+	if string(e.get("/jobs").body) != "{\"jobs\":[]}\n" {
+		t.Fatalf("jobs %s", e.get("/jobs").body)
+	}
+	missing := e.do("DELETE", "/jobs/"+id, nil, nil)
+	expectStatus(t, missing, 404)
+	if missing.json(t)["error"] != "Download not found" {
+		t.Fatalf("body %s", missing.body)
+	}
+}
+
 // Settings and update
 
 func TestPutSettingsPartialAndPersisted(t *testing.T) {
