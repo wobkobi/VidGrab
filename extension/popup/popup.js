@@ -234,11 +234,71 @@ function outputContainer(options) {
   return Number(options.max_size_mb) > 0 ? "MP4" : String(options.container || "").toUpperCase();
 }
 
+// Language names for dub tracks' codes ("es-US" > "American Spanish"), in the browser's language
+const languageNames = (() => {
+  try {
+    return new Intl.DisplayNames(undefined, {type: "language"});
+  } catch {
+    return null;
+  }
+})();
+
 /**
- * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the
- * format id and size, a size-limited job's re-encode, the clip and what gets embedded.
+ * Name a language code, or return the code when the browser doesn't know it.
+ * @param {string} code - BCP 47 code, such as "en" or "es-US".
+ * @returns {string} The language's name.
+ */
+function languageName(code) {
+  try {
+    return (languageNames && languageNames.of(code)) || code;
+  } catch {
+    return code;
+  }
+}
+
+/**
+ * List the embeds a job asked for that go into its file, each with what it holds for the
+ * tooltip. Subtitles, dubbed audio and chapters depend on the video, and one the video turns out
+ * to have none of is left out. The helper reports dubs before the download starts, so once the
+ * format is picked an unreported dub list means one track. Subtitles and chapters arrive just
+ * after the format, so they count as missing only once the job has finished without them.
  * @param {object} job - Job from the backend.
- * @returns {Array<Array<string>>} Label, text and an optional tooltip per line.
+ * @param {boolean} known - Whether yt-dlp has picked the format.
+ * @returns {Array<Array<string>>} Label and tooltip ("" for none) per embed.
+ */
+function embedParts(job, known) {
+  const options = job.options || {};
+  const got = job.embedded || {};
+  const parts = [];
+  for (const {key, label} of constants.METADATA) {
+    if (options[key] !== true || constants.metadataBlocked(key, options)) continue;
+    if (key === "embed_subs") {
+      const subs = got.subtitles;
+      if (Array.isArray(subs) ? subs.length === 0 : FINISHED.has(job.status)) continue;
+      parts.push([label, Array.isArray(subs) ? subs.join(", ") : ""]);
+    } else if (key === "embed_dubs") {
+      // One language is just the original: the video had no dubs the uploader recorded
+      const dubs = got.dubs;
+      if (Array.isArray(dubs) ? dubs.length < 2 : known) continue;
+      const names = Array.isArray(dubs) ? dubs.map((code, i) => languageName(code) + (i === 0 ? " (original)" : "")) : [];
+      parts.push([label, names.join(", ")]);
+    } else if (key === "embed_chapters") {
+      const count = got.chapters;
+      if (typeof count === "number" ? count < 1 : FINISHED.has(job.status)) continue;
+      parts.push([label, typeof count === "number" ? `${count} chapter${count === 1 ? "" : "s"}` : ""]);
+    } else {
+      parts.push([label, ""]);
+    }
+  }
+  return parts;
+}
+
+/**
+ * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the file
+ * type and size, a size-limited job's re-encode, the clip and what gets embedded.
+ * @param {object} job - Job from the backend.
+ * @returns {Array<Array<string|Array<Array<string>>>>} Label, text and an optional tooltip per
+ *   line. The Embeds line's text is a list of label and tooltip pairs instead.
  */
 function detailLines(job) {
   const lines = [];
@@ -257,7 +317,7 @@ function detailLines(job) {
       if (f.dynamic_range && f.dynamic_range !== "SDR") parts.push(f.dynamic_range);
       const rate = format.bitrate(f.vbr);
       if (rate) parts.push(rate);
-      lines.push(["Video", parts.join(" · "), f.vcodec]);
+      lines.push(["Video", parts.join(" · ")]);
     }
     const audio = format.codecName(f.acodec);
     if (audio) {
@@ -268,7 +328,7 @@ function detailLines(job) {
       const rate = format.bitrate(f.abr);
       if (rate) parts.push(rate);
       if (tracks > 1) parts.push(`${tracks} tracks`);
-      lines.push(["Audio", parts.join(" · "), tracks > 1 ? `${f.acodec}. The first track; the others are dubs` : f.acodec]);
+      lines.push(["Audio", parts.join(" · "), tracks > 1 ? "The original sound first, then one track per dub" : ""]);
     }
     // The streams' own container, then the file's when the merge or conversion changes it
     const ext = String(f.ext || "").toUpperCase();
@@ -302,13 +362,8 @@ function detailLines(job) {
   const end = Number(options.clip_end) || 0;
   if (start > 0 || end > 0) lines.push(["Clip", `${format.clock(start)}-${end > 0 ? format.clock(end) : "end"}`]);
 
-  const embedded = constants.METADATA.filter(({key}) => options[key] === true && !constants.metadataBlocked(key, options));
-  // Dubbed audio is a request: once the format is picked, a single audio track means the video
-  // had no dubs to add (YouTube's automatic AI dubs are skipped)
-  const noDubs = known && tracks <= 1;
-  const labels = embedded.map(({key, label}) => (key === "embed_dubs" && noDubs ? `${label} (none found)` : label));
-  const tip = noDubs && embedded.some(({key}) => key === "embed_dubs") ? "Only dubs the uploader added are kept; YouTube's automatic AI dubs are skipped" : "";
-  lines.push(["Embeds", labels.length ? labels.join(", ") : "Nothing", tip]);
+  const embeds = embedParts(job, known);
+  lines.push(["Embeds", embeds.length ? embeds : "Nothing"]);
   return lines;
 }
 
@@ -323,14 +378,92 @@ function renderDetails(row, job) {
   const key = JSON.stringify(lines);
   if (row.detailsKey === key) return;
   row.detailsKey = key;
+  if (row.details.contains(tipTarget)) hideTip();
   row.details.replaceChildren(
     ...lines.flatMap(([label, text, tip]) => {
-      const value = el("dd", "", text);
-      if (tip) value.title = tip;
+      const value = el("dd");
+      if (Array.isArray(text)) {
+        text.forEach(([part, partTip], i) => {
+          if (i > 0) value.append(", ");
+          value.append(partTip ? withTip(el("span", "", part), partTip) : part);
+        });
+      } else {
+        value.textContent = text;
+        if (tip) withTip(value, tip);
+      }
       return [el("dt", "", label), value];
     }),
   );
 }
+
+// One tooltip for the details in place of the browser's own, whose tiny text is hard to read
+// in a popup. It is fixed to the window, so the job list's scrolling can't clip it.
+const tip = el("div", "tip");
+tip.id = "detail-tip";
+tip.setAttribute("role", "tooltip");
+tip.hidden = true;
+document.body.append(tip);
+let tipTarget = null;
+
+/**
+ * Give a details item a tooltip, reachable by keyboard too.
+ * @param {HTMLElement} node - The item.
+ * @param {string} text - Tooltip text.
+ * @returns {HTMLElement} The same item.
+ */
+function withTip(node, text) {
+  node.dataset.tip = text;
+  node.tabIndex = 0;
+  return node;
+}
+
+/**
+ * Show the tooltip for an item: under it, or above it when the popup has no room below, and
+ * shifted left as needed to stay inside the popup.
+ * @param {HTMLElement} target - An element with a data-tip.
+ */
+function showTip(target) {
+  if (tipTarget === target) return;
+  hideTip();
+  tipTarget = target;
+  tip.textContent = target.dataset.tip;
+  tip.hidden = false;
+  target.setAttribute("aria-describedby", tip.id);
+  // From the corner, so its width is measured unwrapped rather than squeezed against an edge
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+  const box = target.getBoundingClientRect();
+  const margin = 6;
+  const left = Math.max(margin, Math.min(box.left, window.innerWidth - tip.offsetWidth - margin));
+  const below = box.bottom + 4;
+  const top = below + tip.offsetHeight + margin > window.innerHeight ? Math.max(margin, box.top - tip.offsetHeight - 4) : below;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+/** Hide the tooltip. */
+function hideTip() {
+  if (tipTarget) tipTarget.removeAttribute("aria-describedby");
+  tipTarget = null;
+  tip.hidden = true;
+}
+
+/**
+ * Show or hide the tooltip for whatever the pointer or focus moved onto.
+ * @param {Event} event - pointerover or focusin.
+ */
+function followTip(event) {
+  const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+  if (target) showTip(target);
+  else hideTip();
+}
+
+document.addEventListener("pointerover", followTip);
+document.addEventListener("focusin", followTip);
+document.addEventListener("focusout", hideTip);
+document.documentElement.addEventListener("pointerleave", hideTip);
+// Capture, since scroll doesn't bubble: the job list scrolls inside the popup
+document.addEventListener("scroll", hideTip, true);
 
 /**
  * Bring up a job's video: switch to a tab already on it (in any window), or open it in a new tab.
@@ -655,6 +788,8 @@ function renderJobs(jobs) {
   els.clear.textContent = clearFailed ? "Clear failed" : "Clear finished";
   els.clear.disabled = done.length === 0;
   els.summary.textContent = jobs.length ? `${active} active · ${finished} finished` : "";
+  // A removed row fires no focusout, so its tooltip would stay up
+  if (tipTarget && !tipTarget.isConnected) hideTip();
 }
 
 /**

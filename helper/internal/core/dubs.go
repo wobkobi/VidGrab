@@ -97,6 +97,26 @@ func DubbedAudio(info map[string]any, container string) []string {
 	return append([]string{original}, dubs...)
 }
 
+// TrackLanguages returns the language code of each format in ids ("en", "es-US"), in order,
+// as a non-nil slice; a format info doesn't list, or one with no language, is left out.
+func TrackLanguages(info map[string]any, ids []string) []string {
+	langs := []string{}
+	formats, _ := info["formats"].([]any)
+	for _, id := range ids {
+		for _, raw := range formats {
+			f, _ := raw.(map[string]any)
+			if f == nil || f["format_id"] != id {
+				continue
+			}
+			if lang, _ := f["language"].(string); lang != "" {
+				langs = append(langs, lang)
+			}
+			break
+		}
+	}
+	return langs
+}
+
 // nativeAudio reports whether acodec goes into container without conversion: AAC ("mp4a...")
 // for MP4, Opus for MKV.
 func nativeAudio(container, acodec string) bool {

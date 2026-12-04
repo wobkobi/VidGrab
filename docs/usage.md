@@ -62,7 +62,7 @@ Every file except an MKV video also gets a stream summary in its comment tag, wh
 - **Subtitles**: every subtitle language the uploader added. YouTube's automatic captions are not included. YouTube sometimes refuses a burst of subtitle requests, which fails the download; retry it, or untick Subtitles.
 - **Dubbed audio**: every language the uploader had dubbed, each as its own audio track with its language set, the original first and marked as the default. YouTube's AI dubs are left out. A video with no dubs downloads as normal.
 
-Some choices can't apply, so the panel greys them out: a max size skips the thumbnail, subtitles and dubbed audio (the re-encode keeps one video and one audio stream), a clip skips chapters and subtitles (their times would count from the start of the whole video), and audio skips subtitles and dubbed audio. Every choice needs ffmpeg.
+Some choices can't apply, so the panel greys them out: a max size skips the thumbnail, subtitles and dubbed audio (the re-encode keeps one video and one audio stream), a clip skips chapters and subtitles (their times would count from the start of the whole video), and audio skips subtitles and dubbed audio. Every choice needs ffmpeg. On a single video, Subtitles, Dubbed audio and Chapters are also greyed out with "None on this video" when it has none; when it has some, hovering the box lists them. Your choice is kept for the next video.
 
 ## Size limit
 
@@ -85,7 +85,7 @@ Click the toolbar icon for:
 - Helper status, ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out.
 - Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
 - Pause, resume, cancel and retry. Finished jobs have **Open** and **Show in folder**.
-- The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the file type and size. It also shows what a Max size download was converted to, the clip, and what was embedded.
+- The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the file type and size. It also shows what a Max size download was converted to, the clip, and what was embedded. Subtitles, dubbed audio and chapters are listed only when the video had some; hover them for the languages or the chapter count.
 - **Clear finished** removes finished jobs from the list (the files stay). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
 
 The queue lives in memory only, so it is empty after the helper restarts.

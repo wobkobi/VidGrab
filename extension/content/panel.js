@@ -429,13 +429,56 @@ ${detail}`);
    */
   function metadataReason(key) {
     if (state.ffmpeg === false) return "Needs ffmpeg";
-    return metadataBlocked(key, state.options);
+    const blocked = metadataBlocked(key, state.options);
+    if (blocked) return blocked;
+    const found = videoHas(key);
+    return found !== null && !found ? "None on this video" : "";
+  }
+
+  /**
+   * What the video has for a metadata choice that depends on it, from the helper's /info: the
+   * subtitle languages, the audio languages a dubbed download keeps (original first; one means
+   * no dubs) or the chapter count, as hover text. Null when it doesn't depend on the video or
+   * isn't known (a playlist, or no info yet), "" when the video has none.
+   * @param {string} key - A METADATA key.
+   * @returns {string|null} What the video has.
+   */
+  function videoHas(key) {
+    const extras = state.mode === "list" || !state.info ? null : state.info.extras;
+    if (!extras || typeof extras !== "object") return null;
+    if (key === "embed_subs" && Array.isArray(extras.subtitles)) return extras.subtitles.join(", ");
+    if (key === "embed_dubs" && Array.isArray(extras.dubs)) {
+      return extras.dubs.length < 2 ? "" : extras.dubs.map((code, i) => languageName(code) + (i === 0 ? " (original)" : "")).join(", ");
+    }
+    if (key === "embed_chapters" && typeof extras.chapters === "number") {
+      return extras.chapters > 0 ? `${extras.chapters} chapter${extras.chapters === 1 ? "" : "s"}` : "";
+    }
+    return null;
+  }
+
+  // Built on first use, once per page
+  let languageNames = null;
+
+  /**
+   * Name a language code ("es-US" > "American Spanish") in the browser's language, or return the
+   * code when the browser doesn't know it.
+   * @param {string} code - BCP 47 code.
+   * @returns {string} The language's name.
+   */
+  function languageName(code) {
+    try {
+      languageNames ||= new Intl.DisplayNames(undefined, { type: "language" });
+      return languageNames.of(code) || code;
+    } catch {
+      return code;
+    }
   }
 
   /**
    * Sync the metadata boxes with state.options. A box that can't apply is shown
    * unticked and disabled, with the reason on hover, but the choice stays in state.options so it
-   * comes back once the max size, clip or tab that blocked it changes.
+   * comes back once the max size, clip or tab that blocked it changes, or on the next video that
+   * has subtitles, dubs or chapters. A box that can apply lists what the video has on hover.
    */
   function renderMetadata() {
     const { ui, options } = state;
@@ -443,7 +486,8 @@ ${detail}`);
       const reason = metadataReason(key);
       ui.metaChecks[key].checked = !reason && options[key] === true;
       ui.metaChecks[key].disabled = Boolean(reason) || state.busy;
-      ui.metaLabels[key].title = reason ? `${title}. ${reason}.` : title;
+      const found = videoHas(key);
+      ui.metaLabels[key].title = reason ? `${title}. ${reason}.` : found ? `${title}. On this video: ${found}.` : title;
       ui.metaLabels[key].classList.toggle("yt-dl-check-off", Boolean(reason));
     }
   }

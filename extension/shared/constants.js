@@ -149,7 +149,7 @@ YTDL.constants = (function () {
   // when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
   // version: every release rebuilds the helper, so that would ask for a reinstall on every
   // add-on-only patch.
-  const MIN_HELPER_VERSION = "2.13.0";
+  const MIN_HELPER_VERSION = "2.14.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
