@@ -308,9 +308,11 @@ func TestAutoUpdateWaitsForTools(t *testing.T) {
 		checks.Add(1)
 		return "2026.11.01", nil
 	}
+	always := func() bool { return true }
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		autoUpdate(context.Background(), tools, u, func() bool { return true })
+		autoUpdate(ctx, tools, u, always, always)
 		close(done)
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -318,18 +320,21 @@ func TestAutoUpdateWaitsForTools(t *testing.T) {
 		t.Fatal("update check ran before the tools were ready")
 	}
 	tools.set(system.ToolsStatus{State: system.ToolsReady}, true)
+	waitFor(t, func() bool { return checks.Load() == 1 })
+	// The loop then sleeps until the next daily check, and ends with ctx
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("auto-update did not run once the tools were ready")
+		t.Fatal("auto-update did not stop with its context")
 	}
 	if checks.Load() != 1 {
 		t.Fatalf("%d checks", checks.Load())
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	autoUpdate(ctx, &fakeTools{}, u, func() bool { return true }) // returns at once
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	autoUpdate(ended, &fakeTools{}, u, always, always) // returns at once
 }
 
 // TestRealInfoSmoke fetches real metadata for the first YouTube video. It needs the network

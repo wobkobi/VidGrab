@@ -160,15 +160,23 @@ YTDL.format = (function () {
   /**
    * Describe the first-run yt-dlp/ffmpeg setup reported in `/health.tools`. A missing or
    * malformed `tools` field (older backends) or an unknown state counts as ready.
+   *
+   * On an error, `message` is the helper's error on its own and `detail` the raw cause a
+   * newer helper sends beside it. Its generic message already says setup failed, so
+   * `text` doesn't repeat that.
    * @param {unknown} health - The /health body.
-   * @returns {{state: "installing"|"error", text: string}|null} Status line, or null when ready.
+   * @returns {{state: "installing"|"error", text: string, message?: string, detail?: string}|null} Status line, or null when ready.
    */
   function setupStatus(health) {
     const tools = health && typeof health === "object" ? health.tools : null;
     if (!tools || typeof tools !== "object") return null;
     if (tools.state === "error") {
-      const error = typeof tools.error === "string" && tools.error.trim() ? tools.error.trim() : "Unknown error";
-      return {state: "error", text: `Setting up yt-dlp and ffmpeg failed: ${error}`};
+      const message = typeof tools.error === "string" && tools.error.trim() ? tools.error.trim() : "Unknown error";
+      const prefix = "Setting up yt-dlp and ffmpeg failed";
+      const text = message.startsWith(prefix) ? message : `${prefix}: ${message}`;
+      const result = {state: "error", text, message};
+      if (typeof tools.detail === "string" && tools.detail.trim()) result.detail = tools.detail.trim();
+      return result;
     }
     if (tools.state !== "installing") return null;
     // Drop trailing dots and ellipses so a step like "Downloading ffmpeg..." does not end up with six

@@ -29,6 +29,7 @@ const els = {
   title: document.getElementById("status-title"),
   meta: document.getElementById("status-meta"),
   start: document.getElementById("start-btn"),
+  retry: document.getElementById("setup-btn"),
   update: document.getElementById("update-btn"),
   options: document.getElementById("options-btn"),
   message: document.getElementById("message"),
@@ -42,7 +43,7 @@ const els = {
 // Rows are updated in place so a button under the cursor survives the once-a-second refresh.
 const blocks = new Map();
 const rows = new Map();
-const busy = {start: false, update: false};
+const busy = {start: false, update: false, setup: false};
 let messageTimer = null;
 
 /**
@@ -107,11 +108,17 @@ function formatTag(options) {
 // Common yt-dlp failures, reworded with what to do about them. yt-dlp's messages run to
 // several lines with FAQ links; the full text stays on the row's tooltip. Age checks come
 // before the generic sign-in match, since YouTube words both as "Sign in to confirm...".
+// Newer helpers reword these themselves (core.JobErrorMessage, same wording), so this
+// list is the fallback for older helpers.
 const KNOWN_ERRORS = [
-  [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in settings"],
-  [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in settings"],
+  [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in the add-on's settings"],
+  [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in the add-on's settings"],
   [/private video/i, "Private video: turn on Use Firefox cookies if your account has access"],
   [/members[- ]only|join this channel/i, "Members-only: turn on Use Firefox cookies if your account is a member"],
+  [
+    /could not copy .*cookie|cookie.*(is )?locked|database is locked/i,
+    "Close Firefox's other profiles or restart Firefox, then retry (couldn't read Firefox cookies)",
+  ],
   [/premieres? in|live event will begin|will begin in/i, "Not out yet: an upcoming premiere or stream"],
   [/video unavailable|no longer available|has been removed/i, "Video unavailable"],
 ];
@@ -366,6 +373,8 @@ function detailLines(job) {
 
   const embeds = embedParts(job, known);
   lines.push(["Embeds", embeds.length ? embeds : "Nothing"]);
+  // A fallback the helper took instead of failing; older helpers never send one
+  if (typeof job.warning === "string" && job.warning) lines.push(["Note", job.warning]);
   return lines;
 }
 
@@ -825,6 +834,11 @@ function renderHelperLink(text) {
 function renderBackend(backend) {
   const health = backend && backend.reachable ? backend.health : null;
   els.dot.className = health ? "dot ok" : "dot bad";
+  const setup = health ? format.setupStatus(health) : null;
+  // Only a helper that reports setup_retry has POST /setup
+  els.retry.hidden = !(setup && setup.state === "error" && health.setup_retry === true);
+  els.retry.disabled = busy.setup;
+  els.retry.textContent = busy.setup ? "Retrying..." : "Try again";
   if (!health) {
     const starting = busy.start || (backend && backend.reachable === null);
     const missing = !starting && backend && backend.code === constants.HELPER_MISSING;
@@ -844,12 +858,13 @@ function renderBackend(backend) {
   }
   els.start.hidden = true;
   // First-run setup: the background refreshes /health every 2s and rebroadcasts progress
-  const setup = format.setupStatus(health);
   if (setup) {
     els.dot.className = setup.state === "error" ? "dot bad" : "dot busy";
     els.title.textContent = setup.state === "error" ? "Setting up yt-dlp and ffmpeg failed" : setup.text;
-    els.meta.textContent = setup.state === "error" ? setup.text : "Downloads can start once setup finishes.";
-    els.meta.title = els.meta.textContent;
+    // The title already says setup failed, so the meta line gives only the reason
+    els.meta.textContent = setup.state === "error" ? setup.message : "Downloads can start once setup finishes.";
+    // The raw error behind the helper's plain message, which older helpers don't send
+    els.meta.title = (setup.state === "error" && setup.detail) || els.meta.textContent;
     els.update.hidden = true;
     return;
   }
@@ -894,6 +909,17 @@ els.start.addEventListener("click", async () => {
   else if (res.data.code === constants.HELPER_MISSING) showMessage("Still not found. Run the helper, then check again.");
   else if (!res.data.reachable) showMessage(res.data.error || "Backend did not start. Check that the VidGrab helper is installed.");
   renderBackend(res.ok ? res.data : {reachable: false});
+});
+
+els.retry.addEventListener("click", async () => {
+  busy.setup = true;
+  els.retry.disabled = true;
+  els.retry.textContent = "Retrying...";
+  const res = await send({type: "retrySetup"});
+  busy.setup = false;
+  if (!res.ok) showMessage(res.error);
+  const latest = await send({type: "getJobs"});
+  if (latest.ok) render(latest.data);
 });
 
 els.update.addEventListener("click", async () => {

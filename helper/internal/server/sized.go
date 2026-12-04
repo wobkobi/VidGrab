@@ -474,13 +474,16 @@ func (q *JobQueue) removeWork(j *job, keep string) {
 }
 
 // removeWithRetry deletes path, retrying briefly because Windows can hold the handle for a
-// moment after a process is killed. A missing file is fine.
+// moment after a process is killed. A missing file is fine; a file still locked after the
+// last try is logged and left.
 func removeWithRetry(path string) {
+	var err error
 	for try := 0; try < 5; try++ {
-		err := os.Remove(path)
+		err = os.Remove(path)
 		if err == nil || errors.Is(err, os.ErrNotExist) {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	log.Printf("could not remove %s: %v", path, err)
 }

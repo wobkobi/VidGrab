@@ -346,6 +346,26 @@ func TestFFmpegChecksumMismatchRejected(t *testing.T) {
 	if left := leftovers(t, tools.Dir); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
+	// yt-dlp got in before the ffmpeg step failed, so it serves downloads that need no ffmpeg
+	ytdlp, ffmpegDir, ok := tools.Paths()
+	if !ok || ytdlp != tools.YtdlpPath() || ffmpegDir != "" || tools.FfmpegReady() {
+		t.Fatalf("Paths() = %q, %q, %v, FfmpegReady %v; want yt-dlp alone", ytdlp, ffmpegDir, ok, tools.FfmpegReady())
+	}
+	if status := tools.Status(); status.State != ToolsError {
+		t.Fatalf("status %+v; want the error kept for the retry", status)
+	}
+
+	// Start retries only the missing ffmpeg once the release is fixed
+	f.mu.Lock()
+	delete(f.badSums, "ffmpeg-master-latest-win64-gpl.zip")
+	f.mu.Unlock()
+	tools.Start()
+	if !waitFor(10*time.Second, func() bool { return tools.Status().State == ToolsReady }) {
+		t.Fatalf("retry never finished: %+v", tools.Status())
+	}
+	if !tools.FfmpegReady() || f.count("/repos/yt-dlp/yt-dlp/releases/latest") != 1 {
+		t.Fatalf("FfmpegReady %v, yt-dlp release fetched %d times", tools.FfmpegReady(), f.count("/repos/yt-dlp/yt-dlp/releases/latest"))
+	}
 }
 
 func TestArchiveMissingBinaryIsAnError(t *testing.T) {
@@ -378,7 +398,8 @@ func TestChecksumMismatchRejected(t *testing.T) {
 		t.Fatalf("temp files left: %v", left)
 	}
 	status := tools.Status()
-	if status.State != ToolsError || !strings.Contains(status.Error, "checksum mismatch") {
+	if status.State != ToolsError || status.Error != "The download was corrupted; try again" ||
+		!strings.Contains(status.Detail, "checksum mismatch") {
 		t.Fatalf("status %+v", status)
 	}
 	if _, _, ok := tools.Paths(); ok {
@@ -471,12 +492,42 @@ func TestUpdateBeforeSetupIsAnError(t *testing.T) {
 	}
 }
 
+// A setup download holds opMu for minutes; Update must refuse at once rather than wait, as
+// its caller holds the download queue meanwhile.
+func TestUpdateRefusedDuringSetup(t *testing.T) {
+	f := newFakeGitHub(t)
+	tools := f.tools(t, "amd64")
+	tools.opMu.Lock()
+	defer tools.opMu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := tools.Update(context.Background())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrSetupBusy) || !errors.Is(err, ErrUpdateBusy) {
+			t.Fatalf("want ErrSetupBusy matching ErrUpdateBusy, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Update waited for the setup")
+	}
+}
+
 func TestStatusJSONShape(t *testing.T) {
 	data, err := json.Marshal(ToolsStatus{State: ToolsInstalling, Step: "Downloading ffmpeg", Percent: 42.5})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `{"state":"installing","step":"Downloading ffmpeg","percent":42.5,"error":""}`
+	if string(data) != want {
+		t.Fatalf("got %s, want %s", data, want)
+	}
+	data, err = json.Marshal(ToolsStatus{State: ToolsError, Error: core.SetupFailed, Detail: "the archive has no ffprobe.exe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `{"state":"error","step":"","percent":0,"error":"Setting up yt-dlp and ffmpeg failed","detail":"the archive has no ffprobe.exe"}`
 	if string(data) != want {
 		t.Fatalf("got %s, want %s", data, want)
 	}

@@ -609,6 +609,14 @@ const HANDLERS = {
     return res;
   },
 
+  async retrySetup() {
+    const res = await withBackend(() => api.retrySetup());
+    // The setup is installing again, so health now polls at the setup interval
+    await refreshHealth();
+    poll();
+    return res;
+  },
+
   async settingsChanged() {
     const listLimit = settings.list_limit;
     await loadSettings();

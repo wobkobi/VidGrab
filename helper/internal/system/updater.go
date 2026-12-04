@@ -22,6 +22,14 @@ const UpdateCheckInterval = 24 * time.Hour
 // failure is not saved, so the next start checks again whatever this says.
 const UpdateRetryInterval = time.Hour
 
+// IdlePoll is how often RunAutoUpdates checks whether downloads have finished, after an
+// automatic update was postponed because they were running.
+const IdlePoll = time.Minute
+
+// minAutoWait keeps RunAutoUpdates from spinning when a check comes due while it waits, for
+// example when the clock jumps.
+const minAutoWait = time.Minute
+
 // installedRetry is the minimum time between two background reads of the installed version
 // started by WarmInstalled after one came back empty.
 const installedRetry = 30 * time.Second
@@ -33,6 +41,19 @@ const UpdateStateFile = "update_state.json"
 // server answers 409).
 // The text is shown to the user as is.
 var ErrUpdateBusy = errors.New("Wait for downloads to finish before updating yt-dlp")
+
+// ErrSetupBusy means the yt-dlp and ffmpeg setup is downloading, so yt-dlp cannot be updated
+// yet. It matches ErrUpdateBusy under errors.Is, so callers treat it the same way (409, and
+// an automatic update retries once idle); only the text differs.
+var ErrSetupBusy error = setupBusyError{}
+
+type setupBusyError struct{}
+
+func (setupBusyError) Error() string {
+	return "Wait for the yt-dlp and ffmpeg setup to finish before updating yt-dlp"
+}
+
+func (setupBusyError) Is(target error) bool { return target == ErrUpdateBusy }
 
 // UpdateError means the yt-dlp update failed; Detail holds the underlying cause.
 type UpdateError struct {
@@ -72,6 +93,8 @@ type Updater struct {
 	Busy func() bool
 	// Now is the clock.
 	Now func() time.Time
+	// After waits for a duration, like time.After; RunAutoUpdates sleeps through it.
+	After func(d time.Duration) <-chan time.Time
 
 	statePath string
 	mu        sync.Mutex
@@ -123,6 +146,9 @@ func (u *Updater) init(statePath string) *Updater {
 	u.statePath = statePath
 	if u.Now == nil {
 		u.Now = time.Now
+	}
+	if u.After == nil {
+		u.After = time.After
 	}
 	u.state = u.loadState()
 	return u
@@ -267,9 +293,10 @@ func (u *Updater) Check(ctx context.Context, force bool) string {
 
 // Update installs the newest yt-dlp release.
 //
-// It returns ErrUpdateBusy while Busy reports running downloads, and an *UpdateError when
-// the download or verification fails (the server answers 502 with Message and Detail). Busy is checked once at the start; the caller should
-// also keep new downloads from starting until Update returns.
+// It returns an error matching ErrUpdateBusy while Busy reports running downloads or Install
+// reports itself busy (ErrSetupBusy included), and an *UpdateError when the download or
+// verification fails (the server answers 502 with Message and Detail). Busy is checked once
+// at the start; the caller should also keep new downloads from starting until Update returns.
 func (u *Updater) Update(ctx context.Context) (UpdateResult, error) {
 	if u.Busy != nil && u.Busy() {
 		return UpdateResult{}, ErrUpdateBusy
@@ -281,6 +308,9 @@ func (u *Updater) Update(ctx context.Context) (UpdateResult, error) {
 		before = u.Installed(ctx)
 	}
 	if err := u.Install(ctx); err != nil {
+		if errors.Is(err, ErrUpdateBusy) {
+			return UpdateResult{}, err
+		}
 		return UpdateResult{}, &UpdateError{Message: "Could not update yt-dlp", Detail: err.Error()}
 	}
 	after := u.Installed(ctx)
@@ -297,12 +327,13 @@ func (u *Updater) Update(ctx context.Context) (UpdateResult, error) {
 }
 
 // AutoUpdate runs the daily check and, when enabled() allows, installs an available update.
+// It reports whether the update was postponed because downloads were running.
 //
 // Each release is tried once: an install that settles on an older version marks the
-// release as tried, so later startups do not download again for the same tag. A postponed
-// update (downloads running) or a failed one is not marked, so the next startup retries.
-// Failures are logged, never returned, as this runs in the background.
-func (u *Updater) AutoUpdate(ctx context.Context, enabled func() bool) {
+// release as tried, so later runs do not download again for the same tag. A postponed
+// update or a failed one is not marked, so a later run retries it. Failures are logged,
+// never returned, as this runs in the background.
+func (u *Updater) AutoUpdate(ctx context.Context, enabled func() bool) (postponed bool) {
 	if u.CachedInstalled() == "" {
 		u.RefreshInstalled(ctx)
 	}
@@ -311,15 +342,53 @@ func (u *Updater) AutoUpdate(ctx context.Context, enabled func() bool) {
 	attempted := u.state.Attempted
 	u.mu.Unlock()
 	if !enabled() || !u.UpdateAvailable() || attempted == latest {
-		return
+		return false
 	}
 	if _, err := u.Update(ctx); err != nil {
 		if errors.Is(err, ErrUpdateBusy) {
-			log.Printf("updater: automatic yt-dlp update postponed: downloads are running")
-			return
+			log.Printf("updater: automatic yt-dlp update postponed: %v", err)
+			return true
 		}
 		log.Printf("updater: automatic yt-dlp update failed: %v", err)
 	}
+	return false
+}
+
+// RunAutoUpdates runs AutoUpdate now and again each time the release check comes due (daily,
+// or UpdateRetryInterval after a failed check) until ctx ends, so a helper that stays up for
+// days still updates. An update postponed for running downloads is retried once idle reports
+// the queue idle, polled every IdlePoll, instead of waiting for the next check. A failed
+// install is retried at the next check.
+func (u *Updater) RunAutoUpdates(ctx context.Context, enabled func() bool, idle func() bool) {
+	for {
+		postponed := u.AutoUpdate(ctx, enabled)
+		for {
+			wait := u.nextCheckIn()
+			if postponed {
+				wait = min(wait, IdlePoll)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-u.After(wait):
+			}
+			if !postponed || idle() || u.nextCheckIn() <= minAutoWait {
+				break
+			}
+		}
+	}
+}
+
+// nextCheckIn returns how long until Check would query GitHub again, kept between
+// minAutoWait and UpdateCheckInterval so a clock that jumps either way cannot stall the loop.
+func (u *Updater) nextCheckIn() time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	next := time.Unix(0, int64(u.state.LastCheck*1e9)).Add(UpdateCheckInterval)
+	if !u.failedAt.IsZero() {
+		next = u.failedAt.Add(UpdateRetryInterval)
+	}
+	return min(max(next.Sub(u.Now()), minAutoWait), UpdateCheckInterval)
 }
 
 func (u *Updater) nowSeconds() float64 {

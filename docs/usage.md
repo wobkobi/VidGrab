@@ -86,7 +86,7 @@ Click the toolbar icon for:
 - Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
 - Pause, resume, cancel and retry. Finished jobs have **Open** and **Show in folder**.
 - The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the file type and size. It also shows what a Max size download was converted to, the clip, and what was embedded. Subtitles, dubbed audio and chapters are listed only when the video had some; hover them for the languages or the chapter count.
-- **Clear finished** removes finished jobs from the list (the files stay). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
+- **Clear finished** removes finished jobs from the list (the files stay; the leftover pieces of a failed or cancelled job are deleted). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
 
 The queue lives in memory only, so it is empty after the helper restarts.
 
@@ -98,7 +98,8 @@ One per finished or failed single video, and one summary per playlist when its l
 
 - **Where**: your Downloads folder. Playlist items go into `Downloads\<playlist title>\`.
 - **Names**: `Title.ext`. An existing file is never replaced: if the name is taken the download is saved as `Title (2).ext`, `Title (3).ext` and so on.
-- **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. The folder is removed once it is empty.
+- **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. The folder is removed once it is empty, and pieces a download left there more than a day ago are deleted when the helper starts.
+- **Long titles** are shortened so the whole path stays within Windows' 260-character limit, the pieces in `.vidgrab-parts` included.
 - **Names while downloading**: files carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up. The id is dropped once it finishes. A file of the old `Title [id].ext` form already in the folder counts as downloaded and keeps its name.
 - **Metadata**: the stream summary, plus only what you ticked (see [Metadata](#metadata)).
 

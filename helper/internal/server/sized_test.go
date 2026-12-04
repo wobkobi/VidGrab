@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,15 @@ func outputPath(argv []string) string {
 	return argAfter(argv, "-o")
 }
 
+// titleFieldRe matches the cut title field core puts in -o templates, "%(title).150B".
+var titleFieldRe = regexp.MustCompile(`%\(title\)\.\d+B`)
+
+// fillTemplate resolves an -o template the way yt-dlp would for one video.
+func fillTemplate(template, title, id, ext string) string {
+	template = titleFieldRe.ReplaceAllLiteralString(template, title)
+	return strings.NewReplacer("%(id)s", id, "%(ext)s", ext).Replace(template)
+}
+
 func (f *sizedFakes) start(argv []string) *fakeProc {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,7 +142,7 @@ func (f *sizedFakes) start(argv []string) *fakeProc {
 	}
 	// yt-dlp: resolve the -o template for the clip and write the file
 	template := outputPath(argv)
-	path := strings.NewReplacer("%(title)s", "Clip", "%(id)s", "jNQXAC9IVRw", "%(ext)s", "mp4").Replace(template)
+	path := fillTemplate(template, "Clip", "jNQXAC9IVRw", "mp4")
 	if err := os.WriteFile(path, make([]byte, f.downloadSize), 0o644); err != nil {
 		f.t.Error(err)
 	}

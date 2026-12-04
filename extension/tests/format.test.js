@@ -91,8 +91,21 @@ test("setupStatus surfaces the setup error", () => {
   assert.deepEqual(format.setupStatus({tools: {state: "error", error: "checksum mismatch"}}), {
     state: "error",
     text: "Setting up yt-dlp and ffmpeg failed: checksum mismatch",
+    message: "checksum mismatch",
   });
   assert.equal(format.setupStatus({tools: {state: "error"}}).text, "Setting up yt-dlp and ffmpeg failed: Unknown error");
+});
+
+test("setupStatus keeps the raw cause and doesn't repeat the generic message", () => {
+  const health = {tools: {state: "error", error: "Setting up yt-dlp and ffmpeg failed", detail: "the archive has no ffprobe.exe"}};
+  assert.deepEqual(format.setupStatus(health), {
+    state: "error",
+    text: "Setting up yt-dlp and ffmpeg failed",
+    message: "Setting up yt-dlp and ffmpeg failed",
+    detail: "the archive has no ffprobe.exe",
+  });
+  const offline = {tools: {state: "error", error: "No internet connection, or GitHub can't be reached", detail: " "}};
+  assert.equal(format.setupStatus(offline).detail, undefined);
 });
 
 test("isPreparing holds until the first progress report", () => {
