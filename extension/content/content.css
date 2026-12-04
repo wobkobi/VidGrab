@@ -546,6 +546,85 @@ html[dark] .yt-dl-panel {
   color: var(--yt-dl-text-2);
 }
 
+/* Extras: the preset and metadata boxes behind one closed row. The summary keeps to one line,
+   the muted part truncating, with a chevron on the right that turns over when open. */
+.yt-dl-extras > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--yt-dl-line);
+  border-radius: 8px;
+  background: var(--yt-dl-field);
+  cursor: pointer;
+  list-style: none;
+}
+
+.yt-dl-extras > summary::-webkit-details-marker {
+  display: none;
+}
+
+.yt-dl-extras > summary::marker {
+  content: "";
+}
+
+.yt-dl-extras > summary:hover {
+  background: var(--yt-dl-chip);
+}
+
+.yt-dl-extras > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: -3px 4px 0 auto;
+  border-right: 2px solid var(--yt-dl-text-2);
+  border-bottom: 2px solid var(--yt-dl-text-2);
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
+}
+
+.yt-dl-extras[open] > summary::after {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+
+.yt-dl-extras[open] > summary {
+  margin-bottom: 8px;
+}
+
+.yt-dl-extras-title {
+  flex: none;
+  font-weight: 500;
+}
+
+.yt-dl-extras-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Label and a small select on one row, for a choice that doesn't need a full-width field */
+.yt-dl-inline-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yt-dl-select-small {
+  width: auto;
+  max-width: 70%;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
 .yt-dl-hint {
   margin: 0;
   color: var(--yt-dl-text-2);
@@ -600,13 +679,15 @@ html[dark] .yt-dl-panel {
 
 .yt-dl-panel button:focus-visible,
 .yt-dl-panel select:focus-visible,
-.yt-dl-panel input:focus-visible {
+.yt-dl-panel input:focus-visible,
+.yt-dl-panel summary:focus-visible {
   outline: 2px solid var(--yt-dl-accent);
   outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .yt-dl-fill {
+  .yt-dl-fill,
+  .yt-dl-extras > summary::after {
     transition: none;
   }
 }

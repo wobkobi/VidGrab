@@ -100,12 +100,6 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     ui.audioTab = el("button", { className: "yt-dl-seg", type: "button", "aria-pressed": "false", text: "Audio" });
     const toggle = el("div", { className: "yt-dl-segmented", role: "group", "aria-label": "Download type" }, [ui.videoTab, ui.audioTab]);
 
-    // Picking a preset sets every choice below; changing any of them by hand moves the select to
-    // the preset they now match (or Custom)
-    const preset = selectField("Preset", "preset");
-    ui.preset = preset.select;
-    ui.presetField = preset.field;
-
     const quality = selectField(mode === "list" ? "Max quality" : "Quality", "quality");
     const codec = selectField("Codec", "codec");
     const container = selectField("Container", "container");
@@ -206,9 +200,23 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       ui.metaLabels[key] = el("label", { className: "yt-dl-check", title }, [ui.metaChecks[key], label]);
       return ui.metaLabels[key];
     });
-    ui.metaSection = el("fieldset", { className: "yt-dl-section yt-dl-fieldset" }, [
-      el("legend", { className: "yt-dl-label" }, ["Metadata ", el("span", { className: "yt-dl-muted", text: "(embedded in the file)" })]),
-      el("div", { className: "yt-dl-checks" }, checks),
+
+    // Picking a preset sets every choice in the panel; changing any of them by hand moves the
+    // select to the preset they now match (or Custom). It sits with the boxes in Extras, closed
+    // by default and never saved, so the panel opens short; the summary line says what is set.
+    const presetId = `yt-dl-field-preset-${++idCounter}`;
+    ui.preset = el("select", { className: "yt-dl-select yt-dl-select-small", id: presetId, name: "preset" });
+    ui.extrasSummary = el("span", { className: "yt-dl-muted yt-dl-extras-summary" });
+    ui.extrasToggle = el("summary", {}, [el("span", { className: "yt-dl-extras-title", text: "Extras" }), ui.extrasSummary]);
+    ui.extras = el("details", { className: "yt-dl-extras" }, [
+      ui.extrasToggle,
+      el("div", { className: "yt-dl-section" }, [
+        el("div", { className: "yt-dl-inline-field" }, [el("label", { className: "yt-dl-label", for: presetId, text: "Preset" }), ui.preset]),
+        el("fieldset", { className: "yt-dl-fieldset" }, [
+          el("legend", { className: "yt-dl-label", text: "Embed in the file" }),
+          el("div", { className: "yt-dl-checks" }, checks),
+        ]),
+      ]),
     ]);
 
     ui.ffmpegHint = el("p", {
@@ -255,12 +263,11 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       [
         el("div", { className: "yt-dl-panel-header" }, [ui.title, ui.closeBtn]),
         ui.status,
-        ui.presetField,
         toggle,
         ui.videoSection,
         ui.audioSection,
         ui.clipSection || null,
-        ui.metaSection,
+        ui.extras,
         ui.ffmpegHint,
         ui.listSection || null,
         el("div", { className: "yt-dl-panel-footer" }, [ui.saveBtn, ui.downloadBtn]),
@@ -399,6 +406,7 @@ ${detail}`);
     }
     fillSelect(ui.preset, PRESET_CHOICES, downloadPreset(shown));
     ui.preset.disabled = state.busy;
+    renderExtrasSummary();
     if (ui.clipSection) {
       const playing = Boolean(playerVideo());
       ui.clipStartNow.hidden = !playing;
@@ -438,6 +446,21 @@ ${detail}`);
       ui.metaLabels[key].title = reason ? `${title}. ${reason}.` : title;
       ui.metaLabels[key].classList.toggle("yt-dl-check-off", Boolean(reason));
     }
+  }
+
+  /**
+   * Fill the Extras summary line with the preset the select shows and what will really be
+   * embedded: boxes greyed out by the tab, max size, clip or a missing ffmpeg are left out, so it
+   * describes this download rather than the saved choices. Runs after the preset select is set.
+   */
+  function renderExtrasSummary() {
+    const { ui, options } = state;
+    const preset = ui.preset.selectedOptions[0];
+    const embedded = METADATA.filter(({ key }) => options[key] === true && !metadataReason(key)).map(({ short }) => short);
+    const embeds = embedded.length ? embedded.join(", ") : "Nothing embedded";
+    const text = preset ? `${preset.textContent} · ${embeds}` : embeds;
+    ui.extrasSummary.textContent = text;
+    ui.extrasToggle.title = text;
   }
 
   /**
@@ -818,7 +841,7 @@ ${detail}`);
    * @param {KeyboardEvent} event - Keydown event.
    */
   function trapTab(event) {
-    const focusable = [...state.ui.root.querySelectorAll("button, select, input")].filter(
+    const focusable = [...state.ui.root.querySelectorAll("button, select, input, summary")].filter(
       (node) => !node.disabled && content.isVisible(node),
     );
     if (!focusable.length) return;

@@ -37,7 +37,7 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | `audio_bitrate` | `320`, `192` or `128` |
 | `max_size_mb` | `0` (off, the default) or 1 to 4000. Video only; forces MP4 and needs ffmpeg (422 without it) |
 | `clip_start`, `clip_end` | Whole seconds, 0 to 360000, both 0 by default. `clip_end` 0 means the end of the video, otherwise it must be after `clip_start`. Needs ffmpeg; single videos only |
-| `embed_tags`, `embed_thumbnail`, `embed_chapters`, `embed_subs` | Booleans, all `false` by default. Need ffmpeg and are skipped without it. A max size skips the thumbnail and subtitles, a clip skips chapters and subtitles, and audio skips subtitles. With ffmpeg every file except an MKV video gets a stream summary in its comment tag whatever these say |
+| `embed_tags`, `embed_thumbnail`, `embed_chapters`, `embed_subs`, `embed_dubs` | Booleans, all `false` by default. Need ffmpeg and are skipped without it. `embed_dubs` keeps every human-dubbed language as its own audio track, original first (AI dubs are left out). A max size skips the thumbnail, subtitles and dubs, a clip skips chapters and subtitles, and audio skips subtitles and dubs. With ffmpeg every file except an MKV video gets a stream summary in its comment tag whatever these say |
 | `items` | A 1-based range like `1-10,15` |
 
 `tools.state` is `installing`, `ready` or `error`.
