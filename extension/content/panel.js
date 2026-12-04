@@ -457,7 +457,8 @@ ${detail}`);
     const { ui, options } = state;
     const preset = ui.preset.selectedOptions[0];
     const embedded = METADATA.filter(({ key }) => options[key] === true && !metadataReason(key)).map(({ short }) => short);
-    const text = `${preset ? preset.textContent : ""} · ${embedded.length ? embedded.join(", ") : "Nothing embedded"}`;
+    const embeds = embedded.length ? embedded.join(", ") : "Nothing embedded";
+    const text = preset ? `${preset.textContent} · ${embeds}` : embeds;
     ui.extrasSummary.textContent = text;
     ui.extrasToggle.title = text;
   }

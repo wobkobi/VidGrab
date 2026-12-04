@@ -175,3 +175,17 @@ func TestParserTakesSoundForDubs(t *testing.T) {
 		t.Errorf("format %+v, want the sound of %+v", u, parser.Sound)
 	}
 }
+
+func TestTracksCodec(t *testing.T) {
+	format := func(id, acodec string) map[string]any {
+		return map[string]any{"format_id": id, "vcodec": "none", "acodec": acodec}
+	}
+	info := map[string]any{"formats": []any{format("140-0", "mp4a.40.2"), format("140-1", "mp4a.40.2"), format("251-2", "opus")}}
+	if got := TracksCodec(info, []string{"140-0", "140-1"}); got != "mp4a.40.2" {
+		t.Errorf("all AAC gave %q", got)
+	}
+	// One language with no AAC puts Opus in the MP4, which the audio fix must catch
+	if got := TracksCodec(info, []string{"140-0", "251-2"}); got != "opus" {
+		t.Errorf("AAC plus Opus gave %q", got)
+	}
+}

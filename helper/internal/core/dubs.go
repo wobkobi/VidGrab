@@ -123,3 +123,24 @@ func SoundOf(info map[string]any, id string) *StreamFormat {
 	}
 	return nil
 }
+
+// TracksCodec returns the audio codec of the first track in ids that an MP4 can't hold as it
+// is (see MP4AudioNeedsFix), or the first track's codec when all of them fit. A language with
+// no AAC stream gets an Opus pick in DubbedAudio, and yt-dlp reports the merged file's audio as
+// "none", so this is what decides whether the MP4 needs its audio fixed.
+func TracksCodec(info map[string]any, ids []string) string {
+	first := ""
+	for _, id := range ids {
+		sound := SoundOf(info, id)
+		if sound == nil {
+			continue
+		}
+		if MP4AudioNeedsFix(sound.ACodec) {
+			return sound.ACodec
+		}
+		if first == "" {
+			first = sound.ACodec
+		}
+	}
+	return first
+}
