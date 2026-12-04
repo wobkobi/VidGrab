@@ -307,7 +307,7 @@ function readForm() {
   defaults.max_size_mb = maxSize;
   const downloadDir = constants.parseFolder(field("download_dir").value);
   if (downloadDir === null) {
-    return {error: "Download folder must be a full path without "..", such as D:\\Videos, or blank for your Downloads folder."};
+    return {error: `Download folder must be a full path without "..", such as D:\\Videos, or blank for your Downloads folder.`};
   }
   Object.assign(defaults, metadataChoices());
   const selectors = {};
