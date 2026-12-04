@@ -75,7 +75,7 @@ jobs:
         run: |
           (cd helper && go test ./...)
           node --test extension/tests scripts/release-notes.test.mjs
-          npx --yes web-ext@10.8.0 lint -s extension
+          npx --yes web-ext@10.9.0 lint -s extension
 
       # Before the AMO submission, which can't be taken back, so a version with no CHANGELOG.md
       # section stops here. The notes cover every version since the latest release, so one that
@@ -114,12 +114,12 @@ jobs:
             echo "::error::The WEB_EXT_API_KEY or WEB_EXT_API_SECRET secret is missing, so the add-on can't be submitted."
             exit 1
           fi
-          npx --yes web-ext@10.8.0 sign -s extension --channel listed --approval-timeout 0 \
+          npx --yes web-ext@10.9.0 sign -s extension --channel listed --approval-timeout 0 \
             --amo-metadata .github/amo-metadata.json --artifacts-dir "$RUNNER_TEMP/signed"
 
       - name: Build the add-on (dry run)
         if: steps.version.outputs.new == 'true' && inputs.dry_run
-        run: npx --yes web-ext@10.8.0 build -s extension --artifacts-dir "$RUNNER_TEMP/built"
+        run: npx --yes web-ext@10.9.0 build -s extension --artifacts-dir "$RUNNER_TEMP/built"
 
       # Installs from 2.4.x carry an update_url pointing at updates.json on the latest release.
       # This one sends them to AMO's copy, which has no update_url, so from then on they update

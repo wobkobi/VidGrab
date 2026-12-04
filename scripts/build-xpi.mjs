@@ -45,7 +45,7 @@ try {
   mkdirSync(dist, { recursive: true });
   // The same web-ext version the release workflow uses. One command string, since npx is a .cmd
   // script on Windows and needs a shell; every part of it is fixed or comes from the manifest.
-  execSync(`npx --yes web-ext@10.8.0 build -s "${staging}" -a "${dist}" -n "${name}" --overwrite-dest`, {
+  execSync(`npx --yes web-ext@10.9.0 build -s "${staging}" -a "${dist}" -n "${name}" --overwrite-dest`, {
     cwd: root,
     stdio: "inherit",
   });
