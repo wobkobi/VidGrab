@@ -9,6 +9,8 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
   const { QUALITIES, CODECS, SIZED_CODECS, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, MAX_SIZES, MAX_SIZE_CUSTOM, LIMITS } = YTDL.constants;
   const { NEEDS_FFMPEG, HELPER_MISSING, maxSizeChoice, maxSizeValue } = YTDL.constants;
+  const { METADATA, DOWNLOAD_PRESETS, presetOptions, downloadPreset, metadataBlocked } = YTDL.constants;
+  const PRESET_CHOICES = DOWNLOAD_PRESETS.map((p) => ({ value: p.value, label: p.label }));
   const format = YTDL.format;
   const el = content.el;
 
@@ -21,7 +23,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   // at 120px the header and a couple of fields still show, with the rest scrolling inside
   const MIN_ROOM = 120;
   const CLOSE_AFTER_SUCCESS_MS = 1200;
-  const OPTION_KEYS = ["kind", "quality", "codec", "container", "audio_format", "audio_bitrate", "max_size_mb"];
+  const METADATA_KEYS = METADATA.map(({ key }) => key);
+  // Saved by "Save as default" and remembered per URL; the clip is only remembered
+  const OPTION_KEYS = ["kind", "quality", "codec", "container", "audio_format", "audio_bitrate", "max_size_mb", ...METADATA_KEYS];
   const SIZE_LIMITS = LIMITS.max_size_mb;
 
   // Map yt-dlp vcodec prefixes onto the codec preference values
@@ -95,6 +99,12 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     ui.videoTab = el("button", { className: "yt-dl-seg", type: "button", "aria-pressed": "true", text: "Video" });
     ui.audioTab = el("button", { className: "yt-dl-seg", type: "button", "aria-pressed": "false", text: "Audio" });
     const toggle = el("div", { className: "yt-dl-segmented", role: "group", "aria-label": "Download type" }, [ui.videoTab, ui.audioTab]);
+
+    // Picking a preset sets every choice below; changing any of them by hand moves the select to
+    // the preset they now match (or Custom)
+    const preset = selectField("Preset", "preset");
+    ui.preset = preset.select;
+    ui.presetField = preset.field;
 
     const quality = selectField(mode === "list" ? "Max quality" : "Quality", "quality");
     const codec = selectField("Codec", "codec");
@@ -189,6 +199,18 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       ]);
     }
 
+    ui.metaChecks = {};
+    ui.metaLabels = {};
+    const checks = METADATA.map(({ key, label, title }) => {
+      ui.metaChecks[key] = el("input", { type: "checkbox", name: key });
+      ui.metaLabels[key] = el("label", { className: "yt-dl-check", title }, [ui.metaChecks[key], label]);
+      return ui.metaLabels[key];
+    });
+    ui.metaSection = el("fieldset", { className: "yt-dl-section yt-dl-fieldset" }, [
+      el("legend", { className: "yt-dl-label" }, ["Metadata ", el("span", { className: "yt-dl-muted", text: "(embedded in the file)" })]),
+      el("div", { className: "yt-dl-checks" }, checks),
+    ]);
+
     ui.ffmpegHint = el("p", {
       className: "yt-dl-hint yt-dl-hint-warn",
       hidden: true,
@@ -233,10 +255,12 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       [
         el("div", { className: "yt-dl-panel-header" }, [ui.title, ui.closeBtn]),
         ui.status,
+        ui.presetField,
         toggle,
         ui.videoSection,
         ui.audioSection,
         ui.clipSection || null,
+        ui.metaSection,
         ui.ffmpegHint,
         ui.listSection || null,
         el("div", { className: "yt-dl-panel-footer" }, [ui.saveBtn, ui.downloadBtn]),
@@ -362,7 +386,19 @@ ${detail}`);
 
     ui.ffmpegHint.hidden = state.ffmpeg !== false;
     const sizeOk = sizeValid();
+    // Before the metadata boxes, which read the clip it fills in
     const clipOk = clipValid();
+    renderMetadata();
+    // Last, once the size, codec and container above have settled. Matched against what the
+    // controls show: under a max size the codec and container on screen, not the hidden choices
+    // kept for when it is turned off, and boxes the size or tab greys out as unticked (a clip's
+    // greyed boxes still count, since the clip is per video and never part of a preset).
+    const shown = { ...options, codec: ui.codec.value, container: ui.container.value };
+    for (const key of METADATA_KEYS) {
+      shown[key] = options[key] === true && !metadataBlocked(key, { ...options, clip_start: 0, clip_end: 0 });
+    }
+    fillSelect(ui.preset, PRESET_CHOICES, downloadPreset(shown));
+    ui.preset.disabled = state.busy;
     if (ui.clipSection) {
       const playing = Boolean(playerVideo());
       ui.clipStartNow.hidden = !playing;
@@ -375,6 +411,32 @@ ${detail}`);
       const count = state.info && typeof state.info.entry_count === "number" ? state.info.entry_count : null;
       ui.entryCount.textContent = count === null ? "" : `(${count} ${count === 1 ? "video" : "videos"})`;
       ui.rangeInput.disabled = !ui.rangeRadio.checked;
+    }
+  }
+
+  /**
+   * Why a metadata choice can't apply to the current options, or "" when it can.
+   * @param {string} key - A METADATA key.
+   * @returns {string} The reason.
+   */
+  function metadataReason(key) {
+    if (state.ffmpeg === false) return "Needs ffmpeg";
+    return metadataBlocked(key, state.options);
+  }
+
+  /**
+   * Sync the metadata boxes with state.options. A box that can't apply is shown
+   * unticked and disabled, with the reason on hover, but the choice stays in state.options so it
+   * comes back once the max size, clip or tab that blocked it changes.
+   */
+  function renderMetadata() {
+    const { ui, options } = state;
+    for (const { key, title } of METADATA) {
+      const reason = metadataReason(key);
+      ui.metaChecks[key].checked = !reason && options[key] === true;
+      ui.metaChecks[key].disabled = Boolean(reason) || state.busy;
+      ui.metaLabels[key].title = reason ? `${title}. ${reason}.` : title;
+      ui.metaLabels[key].classList.toggle("yt-dl-check-off", Boolean(reason));
     }
   }
 
@@ -551,6 +613,8 @@ ${detail}`);
     const out = currentOptions();
     if (state.options.clip_start > 0) out.clip_start = state.options.clip_start;
     if (state.options.clip_end > 0) out.clip_end = state.options.clip_end;
+    // A blocked choice goes as off, so the job's details list only what was embedded
+    for (const key of METADATA_KEYS) out[key] = out[key] === true && !metadataReason(key);
     return out;
   }
 
@@ -821,6 +885,18 @@ ${detail}`);
     ui.container.addEventListener("change", () => setOption("container", ui.container.value));
     ui.audioFormat.addEventListener("change", () => setOption("audio_format", ui.audioFormat.value));
     ui.bitrate.addEventListener("change", () => setOption("audio_bitrate", ui.bitrate.value));
+    ui.preset.addEventListener("change", () => {
+      // Custom keeps every choice as it is; render puts the select back on what they match
+      const chosen = presetOptions(ui.preset.value);
+      if (chosen) {
+        Object.assign(state.options, chosen);
+        if ("max_size_mb" in chosen) state.sizeChoice = maxSizeChoice(chosen.max_size_mb);
+      }
+      render();
+    });
+    for (const key of METADATA_KEYS) {
+      ui.metaChecks[key].addEventListener("change", () => setOption(key, ui.metaChecks[key].checked));
+    }
     ui.maxSize.addEventListener("change", () => {
       state.sizeChoice = ui.maxSize.value;
       render();

@@ -215,10 +215,14 @@ func TestMP4AudioFix(t *testing.T) {
 			t.Errorf("FixAudioKbps(%d) = %d, want %d", channels, got, want)
 		}
 	}
-	args := MP4AudioFixArgs("ffmpeg", "in.mp4", "out.mp4", 6)
+	args := MP4AudioFixArgs("ffmpeg", "in.mp4", "out.mp4", 6, "summary")
 	if after(args, "-map") != "0" || after(args, "-c") != "copy" || after(args, "-c:a") != "aac" ||
-		after(args, "-b:a") != "384k" || after(args, "-i") != "in.mp4" || last(args) != "out.mp4" {
+		after(args, "-b:a") != "384k" || after(args, "-i") != "in.mp4" || last(args) != "out.mp4" ||
+		after(args, "-metadata") != "comment=summary" {
 		t.Fatalf("args %v", args)
+	}
+	if args := MP4AudioFixArgs("ffmpeg", "in.mp4", "out.mp4", 2, ""); slices.Contains(args, "-metadata") {
+		t.Fatalf("empty comment written: %v", args)
 	}
 }
 

@@ -141,3 +141,25 @@ test("clock formats seconds the way parseTime reads them", () => {
   assert.equal(format.clock(3725), "1:02:05");
   assert.equal(format.parseTime(format.clock(4000)), 4000);
 });
+
+test("codecName names yt-dlp codec ids and passes unknown ones through", () => {
+  assert.equal(format.codecName("avc1.640028"), "H.264");
+  assert.equal(format.codecName("vp09.00.51.08"), "VP9");
+  assert.equal(format.codecName("av01.0.12M.10"), "AV1");
+  assert.equal(format.codecName("mp4a.40.2"), "AAC");
+  assert.equal(format.codecName("opus"), "Opus");
+  assert.equal(format.codecName("weird"), "weird");
+  assert.equal(format.codecName("none"), "");
+  assert.equal(format.codecName(null), "");
+});
+
+test("bitrate and channels format stream details", () => {
+  assert.equal(format.bitrate(129.6), "130 kbps");
+  assert.equal(format.bitrate(12345), "12.3 Mbps");
+  assert.equal(format.bitrate(0), "");
+  assert.equal(format.bitrate(undefined), "");
+  assert.equal(format.channels(2), "stereo");
+  assert.equal(format.channels(6), "5.1");
+  assert.equal(format.channels(3), "3 channels");
+  assert.equal(format.channels(0), "");
+});

@@ -199,7 +199,64 @@ YTDL.format = (function () {
     return match ? match[1] : null;
   }
 
-  return {bytes, eta, percent, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, convertingLabel, convertingMeta, setupStatus, videoId};
+  // yt-dlp codec ids by their part before the first ".", as people know them
+  const CODEC_NAMES = {
+    avc1: "H.264",
+    avc3: "H.264",
+    h264: "H.264",
+    hev1: "H.265",
+    hvc1: "H.265",
+    h265: "H.265",
+    vp09: "VP9",
+    vp9: "VP9",
+    vp8: "VP8",
+    av01: "AV1",
+    av1: "AV1",
+    mp4a: "AAC",
+    aac: "AAC",
+    opus: "Opus",
+    vorbis: "Vorbis",
+    mp3: "MP3",
+    flac: "FLAC",
+    "ac-3": "AC-3",
+    "ec-3": "E-AC-3",
+  };
+
+  /**
+   * Name a yt-dlp codec id: "avc1.640028" > "H.264", "opus" > "Opus". An unknown id comes back
+   * as it is, so nothing is hidden.
+   * @param {unknown} codec - Codec id from yt-dlp.
+   * @returns {string} Display name, or "" for a missing codec or "none".
+   */
+  function codecName(codec) {
+    const raw = typeof codec === "string" ? codec.trim() : "";
+    if (!raw || raw === "none") return "";
+    return CODEC_NAMES[raw.toLowerCase().split(".")[0]] || raw;
+  }
+
+  /**
+   * Format a bitrate in kbps: "850 kbps", "12.3 Mbps".
+   * @param {unknown} kbps - Kilobits per second.
+   * @returns {string} Formatted bitrate, or "" when missing or not positive.
+   */
+  function bitrate(kbps) {
+    const value = Number(kbps);
+    if (!Number.isFinite(value) || value <= 0) return "";
+    return value >= 1000 ? `${(value / 1000).toFixed(1)} Mbps` : `${Math.round(value)} kbps`;
+  }
+
+  /**
+   * Name an audio channel count: "mono", "stereo", "5.1", else "N channels".
+   * @param {unknown} count - Channel count.
+   * @returns {string} Label, or "" when unknown.
+   */
+  function channels(count) {
+    const n = Number(count);
+    if (!Number.isInteger(n) || n <= 0) return "";
+    return {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}[n] || `${n} channels`;
+  }
+
+  return {bytes, eta, percent, codecName, bitrate, channels, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, convertingLabel, convertingMeta, setupStatus, videoId};
 })();
 
 if (typeof module !== "undefined") module.exports = YTDL.format;

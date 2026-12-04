@@ -152,7 +152,7 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 	if fits {
 		log.Printf("jobs: %s fits %d MB as %s (%dp, %.1f MB)", j.videoID, limitMB,
 			choice.Selector(), choice.Height, choice.Size/core.BytesPerMB)
-		args = core.BuildFitArgs(j.url, j.outDir, cookies, fragments, tools, tag, choice.Selector())
+		args = core.BuildFitArgs(j.options, j.url, j.outDir, cookies, fragments, tools, tag, choice.Selector())
 		if choice.Audio == "" {
 			streams = 1
 		}
@@ -347,7 +347,8 @@ func (q *JobQueue) convert(ctx context.Context, j *job, runID int, tools core.To
 			return outcome{}
 		}
 		enc := core.EncodeJob{Ffmpeg: ffmpeg, Encoder: encoder, Source: st.source, Output: output,
-			PassLog: passLog, Plan: plan, Seconds: st.duration}
+			PassLog: passLog, Plan: plan, Seconds: st.duration,
+			Comment: core.ConvertedSummary(plan.Height, plan.FPS, plan.Codec, plan.VideoKbps, plan.AudioKbps)}
 		log.Printf("jobs: converting %s with %s at %d kbps", j.videoID, encoder, plan.VideoKbps)
 		res, size := q.encode(j, runID, enc, st.duration)
 		if res.errMsg == errConvert && encoder != core.EncoderX264 {
@@ -372,6 +373,12 @@ func (q *JobQueue) convert(ctx context.Context, j *job, runID int, tools core.To
 		}
 		if size <= limit {
 			res, stopped := q.commit(j, runID, output, workBase(st.source, workTag(j)))
+			if !stopped && res.errMsg == "" {
+				q.mu.Lock()
+				j.converted = &Conversion{Codec: plan.Codec, Encoder: encoder, Height: plan.Height, FPS: plan.FPS,
+					VideoKbps: plan.VideoKbps, AudioKbps: plan.AudioKbps, Channels: plan.Channels}
+				q.mu.Unlock()
+			}
 			switch {
 			case stopped:
 				removeWithRetry(output)

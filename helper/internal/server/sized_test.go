@@ -221,7 +221,8 @@ func TestSizedJobThatFitsDownloadsExactFormats(t *testing.T) {
 	}
 	args := procs[0].args
 	if procs[0].argAfter("-f") != "135+140" || procs[0].argAfter("--merge-output-format") != "mp4" ||
-		slices.Contains(args, "-S") || !slices.Contains(args, "--embed-metadata") || last(args) != watchURL(videos[0]) ||
+		slices.Contains(args, "-S") || !slices.Contains(args, "--embed-metadata") || slices.Contains(args, "--embed-thumbnail") ||
+		last(args) != watchURL(videos[0]) ||
 		!strings.HasSuffix(procs[0].argAfter("-o"), "."+id[:8]+".source.%(ext)s") {
 		t.Fatalf("args %v", args)
 	}
