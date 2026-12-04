@@ -1472,6 +1472,100 @@ func TestClearFinishedSparesTitleWithSameID(t *testing.T) {
 	waitFor(t, func() bool { return slices.Equal(listDir(t, core.PartsDir(dir)), []string{decoy}) })
 }
 
+func TestRemoveOneJob(t *testing.T) {
+	q := NewJobQueue(QueueConfig{})
+	add := func(id, group, status string, running bool) {
+		q.jobs[id] = &job{id: id, groupID: group, status: status, running: running}
+		q.order = append(q.order, id)
+	}
+	add("done", "", StatusComplete, false)
+	add("list-0", "list", StatusComplete, false)
+	add("list-1", "list", StatusError, false)
+	add("busy", "", StatusDownloading, true)
+	// Cancelled, but its process has not exited yet
+	add("exiting", "", StatusCancelled, true)
+
+	var jobErr *JobError
+	if err := q.Remove("busy"); !errors.As(err, &jobErr) || jobErr.Status != 409 ||
+		jobErr.Message != "Cannot remove a downloading download" {
+		t.Fatalf("remove busy: %v", err)
+	}
+	if err := q.Remove("exiting"); !errors.As(err, &jobErr) || jobErr.Status != 409 ||
+		jobErr.Message != "The download is still stopping, try again in a moment" {
+		t.Fatalf("remove exiting: %v", err)
+	}
+	if err := q.Remove("missing"); !errors.As(err, &jobErr) || jobErr.Status != 404 {
+		t.Fatalf("remove missing: %v", err)
+	}
+	// One job of a group goes on its own, leaving the rest of the group
+	for _, id := range []string{"done", "list-1"} {
+		if err := q.Remove(id); err != nil {
+			t.Fatalf("remove %s: %v", id, err)
+		}
+	}
+	if !slices.Equal(q.order, []string{"list-0", "busy", "exiting"}) || len(q.jobs) != 3 {
+		t.Fatalf("order %v", q.order)
+	}
+}
+
+func TestRemoveFailedJobRemovesPartials(t *testing.T) {
+	dir := t.TempDir()
+	lines := []string{"ERROR: [youtube] " + videos[0] + ": Video unavailable"}
+	starter := &fakeStarter{byArgs: func(argv []string) *fakeProc {
+		return newFakeProc(lines, 1, false)
+	}}
+	q := makeQueue(t, dir, starter)
+	failed := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, failed) == "error" })
+	now := time.Now()
+	writeFiles(t, core.PartsDir(dir), now, "T ["+videos[0]+"].f137.mp4.part")
+	writeFiles(t, dir, now, "Done.mp4")
+	if err := q.Remove(failed); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.List()) != 0 {
+		t.Fatalf("still listed %v", q.List())
+	}
+	// The removal runs in the background after the job is forgotten
+	waitFor(t, func() bool {
+		_, err := os.Stat(core.PartsDir(dir))
+		return os.IsNotExist(err)
+	})
+	if got := listDir(t, dir); !slices.Equal(got, []string{"Done.mp4"}) {
+		t.Fatalf("download folder %v", got)
+	}
+}
+
+// A new download of a video whose partials are being removed from the same folder must wait,
+// or the cleanup could delete the .part files it has just started writing.
+func TestSameVideoWaitsForPartialsCleanup(t *testing.T) {
+	dir := t.TempDir()
+	starter := &fakeStarter{factory: func() *fakeProc {
+		return newFakeProc([]string{"ERROR: [youtube] " + videos[0] + ": Video unavailable"}, 1, false)
+	}}
+	q := makeQueue(t, dir, starter)
+	failed := create(t, q, watchURL(videos[0]), defaults())
+	waitFor(t, func() bool { return status(t, q, failed) == "error" })
+
+	q.mu.Lock()
+	j := q.jobs[failed]
+	claimed := q.claimCleanupLocked(j)
+	q.mu.Unlock()
+	if !claimed {
+		t.Fatal("cleanup not claimed")
+	}
+	// create schedules under the lock, so a job that could start has started by now
+	starter.setFactory(func() *fakeProc { return newFakeProc(nil, 0, false) })
+	again := create(t, q, watchURL(videos[0]), defaults())
+	other := create(t, q, watchURL(videos[1]), defaults())
+	waitFor(t, func() bool { return status(t, q, other) == "complete" })
+	if got := status(t, q, again); got != "queued" || starter.count() != 2 {
+		t.Fatalf("status %s with %d starts during the cleanup", got, starter.count())
+	}
+	q.removePartials(j)
+	waitFor(t, func() bool { return status(t, q, again) == "complete" })
+}
+
 func TestFileVideoID(t *testing.T) {
 	for name, want := range map[string]string{
 		"Title [123].mp4":                         "123",

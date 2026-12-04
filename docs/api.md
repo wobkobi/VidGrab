@@ -15,11 +15,12 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 
 | Method and path | Body or query | Response |
 |---|---|---|
-| `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error, detail?}, setup_retry}`, plus `proof` when a nonce is sent. `setup_retry` is `true` on helpers that have `POST /setup` |
+| `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error, detail?}, setup_retry, remove_job}`, plus `proof` when a nonce is sent. `setup_retry` is `true` on helpers that have `POST /setup`, and `remove_job` on helpers that have `DELETE /jobs/{id}` |
 | `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries, extras}`. A video's `extras` is `{subtitles, dubs, chapters}`: subtitle language names, the audio language codes `embed_dubs` would keep (original first, empty without a recorded dub) and the chapter count; a playlist has none. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
 | `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
 | `GET /jobs` | | `{jobs: [Job]}` |
 | `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing |
+| `DELETE /jobs/{id}` | | `{removed: 1}`. Forgets one complete, failed or cancelled job, even one inside a playlist; the file is kept, and a failed or cancelled job's partial files are deleted. 404 unknown id, 409 while the job is active or a cancelled job's process is still stopping |
 | `DELETE /jobs` | `?finished=true`, with `&failed=true` to also clear downloads with a failed or cancelled video | `{removed}` (files are kept) |
 | `PUT /settings` | `{concurrency?: 1-5, fragments?: 1-8, cookies?, auto_update?, list_limit?: 50-5000, group_limit?: 1-2000, keep_finished?: 50-2000}` | Settings object |
 | `POST /update` | | `{updated, version}`. 409 while downloads are active or the yt-dlp and ffmpeg setup is downloading |

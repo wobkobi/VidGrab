@@ -16,7 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -384,7 +384,13 @@ type JobQueue struct {
 	failedEncoders map[string]bool
 	// rename moves a finished file to its final name; os.Rename outside tests
 	rename func(from, to string) error
+	// cleaning lists the video and folder of every partials removal in progress (see
+	// claimCleanupLocked), one entry per claim; scheduleLocked holds back a job for either
+	cleaning []cleanTarget
 }
+
+// cleanTarget is one video's partial files in one download folder.
+type cleanTarget struct{ videoID, outDir string }
 
 // NewJobQueue returns an empty queue configured by cfg.
 func NewJobQueue(cfg QueueConfig) *JobQueue {
@@ -737,7 +743,7 @@ func (q *JobQueue) Cancel(id string) (JobView, error) {
 	proc := q.stopLocked(j, StatusCancelled)
 	j.sized = nil
 	// A running job's runner removes the partials once its process has exited
-	cleanupNow := !j.running
+	cleanupNow := !j.running && q.claimCleanupLocked(j)
 	view := j.view()
 	q.mu.Unlock()
 	if proc != nil {
@@ -865,7 +871,7 @@ func (q *JobQueue) ClearFinished(failed bool) int {
 		}
 		clear = append(clear, d)
 		for _, id := range d.ids {
-			if j := q.jobs[id]; j.status == StatusError || j.status == StatusCancelled {
+			if j := q.jobs[id]; (j.status == StatusError || j.status == StatusCancelled) && q.claimCleanupLocked(j) {
 				unfinished = append(unfinished, j)
 			}
 		}
@@ -880,6 +886,35 @@ func (q *JobQueue) ClearFinished(failed bool) int {
 		}()
 	}
 	return removed
+}
+
+// Remove forgets one finished job, even one inside a playlist or channel group. A failed or
+// cancelled job's partial files are deleted in the background afterwards, as in
+// ClearFinished. Errors are a *JobError: 404 for an unknown id, 409 while the job is active
+// or its process is still exiting.
+func (q *JobQueue) Remove(id string) error {
+	q.mu.Lock()
+	j, err := q.lookup(id)
+	if err != nil {
+		q.mu.Unlock()
+		return err
+	}
+	if !j.isFinishedStatus() {
+		q.mu.Unlock()
+		return &JobError{Status: 409, Message: fmt.Sprintf("Cannot remove a %s download", j.status)}
+	}
+	// Cancelled (or failed) moments ago, its process has not exited yet
+	if j.running {
+		q.mu.Unlock()
+		return &JobError{Status: 409, Message: "The download is still stopping, try again in a moment"}
+	}
+	q.forgetLocked([]*download{{ids: []string{id}}})
+	unfinished := (j.status == StatusError || j.status == StatusCancelled) && q.claimCleanupLocked(j)
+	q.mu.Unlock()
+	if unfinished {
+		go q.removePartials(j)
+	}
+	return nil
 }
 
 // pruneFinishedLocked forgets the oldest successful downloads while more than q.keepFinished
@@ -1053,7 +1088,7 @@ func (q *JobQueue) scheduleLocked() {
 			continue
 		}
 		t := target{j.videoID, j.outDir}
-		if busyTargets[t] {
+		if busyTargets[t] || q.cleaningLocked(j) {
 			continue
 		}
 		busyTargets[t] = true
@@ -1367,7 +1402,7 @@ func (q *JobQueue) settle(j *job, runID int, res outcome) {
 	j.stage = ""
 	switch {
 	case j.stoppedRun == runID:
-		cleanup = j.status == StatusCancelled
+		cleanup = j.status == StatusCancelled && q.claimCleanupLocked(j)
 		log.Printf("jobs: stopped %s (%s)", j.videoID, j.status)
 	case res.errMsg == "":
 		j.status = StatusComplete
@@ -1401,23 +1436,45 @@ func (q *JobQueue) settle(j *job, runID int, res outcome) {
 	q.mu.Unlock()
 }
 
-// removePartials deletes a cancelled or failed job's leftover partial files.
+// claimCleanupLocked marks a cancelled or failed job's video and folder as being cleaned and
+// reports whether its partials should go. It is false when the job has no video or folder, or
+// when another live job of the same video and folder can still resume from those files.
 //
-// Only files of the job's video (see fileVideoID) in its output folder are touched, and
-// nothing is removed while another live job downloads the same video into the same folder.
-func (q *JobQueue) removePartials(j *job) {
+// The claim is made under q.mu in the same step that cancels, settles or forgets the job, and
+// scheduleLocked holds back any job for a claimed video and folder. Without it a fresh
+// download of the same video (remove, then download again) could start between that check
+// and the deletion, and lose its new .part files. Each true result must be followed by
+// exactly one removePartials, which drops the claim. Callers hold q.mu.
+func (q *JobQueue) claimCleanupLocked(j *job) bool {
 	if j.videoID == "" || j.outDir == "" {
-		return
+		return false
 	}
-	q.mu.Lock()
 	for _, other := range q.jobs {
 		if other != j && other.videoID == j.videoID && core.SamePath(other.outDir, j.outDir) &&
 			(other.running || other.status == StatusQueued || other.status == StatusPaused) {
-			q.mu.Unlock()
-			return
+			return false
 		}
 	}
-	q.mu.Unlock()
+	q.cleaning = append(q.cleaning, cleanTarget{j.videoID, j.outDir})
+	return true
+}
+
+// cleaningLocked reports whether j's video and folder have a partials removal in progress.
+// Callers hold q.mu.
+func (q *JobQueue) cleaningLocked(j *job) bool {
+	for _, c := range q.cleaning {
+		if c.videoID == j.videoID && core.SamePath(c.outDir, j.outDir) {
+			return true
+		}
+	}
+	return false
+}
+
+// removePartials deletes a cancelled or failed job's leftover partial files, then drops the
+// claim claimCleanupLocked made and starts any job that waited for it.
+//
+// Only files of the job's video (see fileVideoID) in its output folder are touched.
+func (q *JobQueue) removePartials(j *job) {
 	// The output folder still gets checked for partials left by helpers that wrote them there
 	for _, dir := range []string{core.PartsDir(j.outDir), j.outDir} {
 		entries, err := os.ReadDir(dir)
@@ -1431,6 +1488,15 @@ func (q *JobQueue) removePartials(j *job) {
 			}
 		}
 	}
+	q.mu.Lock()
+	for i, c := range q.cleaning {
+		if c.videoID == j.videoID && c.outDir == j.outDir {
+			q.cleaning = slices.Delete(q.cleaning, i, i+1)
+			break
+		}
+	}
+	q.scheduleLocked()
+	q.mu.Unlock()
 	q.removePartsDirIfIdle(j.outDir)
 }
 

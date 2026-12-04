@@ -270,15 +270,23 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Wraps when Pause all, Resume all, Cancel all and Show folder all show, so the bar keeps a
+   readable width; the buttons then sit right-aligned on their own line */
 .group-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   margin: 6px 0 4px;
+}
+
+.group-foot > .actions {
+  margin-left: auto;
 }
 
 .group-bar {
   flex: 1;
+  min-width: 90px;
   height: 4px;
   margin: 0;
 }
@@ -365,7 +373,8 @@ a.job-title[href]:hover {
   padding: 0 4px;
 }
 
-.job-more {
+.job-more,
+.job-remove {
   flex: none;
   align-self: center;
   display: inline-flex;
@@ -380,13 +389,31 @@ a.job-title[href]:hover {
   cursor: pointer;
 }
 
-.job-more:hover {
+.job-more:hover,
+.job-remove:hover {
   background: var(--surface);
 }
 
-.job-more:focus-visible {
+.job-more:focus-visible,
+.job-remove:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.job-remove {
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.job-remove:hover {
+  color: var(--text);
+}
+
+/* The display above would otherwise beat the hidden attribute */
+.job-remove[hidden] {
+  display: none;
 }
 
 /* Same triangle as .group-chevron: pointing right when closed, down when open */
@@ -418,6 +445,8 @@ a.job-title[href]:hover {
 .job-details dd {
   margin: 0;
   overflow-wrap: anywhere;
+  /* Keeps the line breaks of yt-dlp's raw error text */
+  white-space: pre-line;
 }
 
 .job-details [data-tip] {

@@ -6,6 +6,8 @@ const FINISHED = new Set(["complete", "error", "cancelled"]);
 const GROUP_ACTION_BATCH = 5;
 // Set by renderJobs: the clear button clears failed cards, the only finished ones left
 let clearFailed = false;
+// Set by renderBackend: only a helper whose /health has remove_job knows DELETE /jobs/{id}
+let canRemove = false;
 const ACTION_LABELS = {
   pause: "Pause",
   resume: "Resume",
@@ -168,7 +170,7 @@ function metaText(job) {
 /**
  * Run a job action through the background and report failures.
  * @param {string} id - Job id.
- * @param {string} action - pause|resume|cancel|retry|open|reveal.
+ * @param {string} action - pause|resume|cancel|retry|open|reveal|remove.
  * @param {HTMLButtonElement} button - Button to disable while the request runs.
  */
 async function runAction(id, action, button) {
@@ -201,8 +203,15 @@ function createRow(id) {
   row.details = el("dl", "job-details muted small");
   row.details.id = `job-details-${id}`;
   row.more.setAttribute("aria-controls", row.details.id);
+  // Forgets this one finished row; updateRow shows it only for a helper that has the route
+  row.remove = el("button", "job-remove", "×");
+  row.remove.type = "button";
+  row.remove.title = "Remove from list";
+  row.remove.setAttribute("aria-label", row.remove.title);
+  row.remove.hidden = true;
+  row.remove.addEventListener("click", () => runAction(id, "remove", row.remove));
   const head = el("div", "job-head");
-  head.append(row.title, row.tag, row.more);
+  head.append(row.title, row.tag, row.more, row.remove);
   const bar = el("div", "bar");
   row.fill = el("span");
   bar.append(row.fill);
@@ -304,7 +313,9 @@ function embedParts(job, known) {
 
 /**
  * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the file
- * type and size, a size-limited job's re-encode, the clip and what gets embedded.
+ * type and size, a size-limited job's re-encode, the clip and what gets embedded. A completed
+ * job adds the file it saved, and a failed one yt-dlp's full error when the row shows a
+ * shorter message.
  * @param {object} job - Job from the backend.
  * @returns {Array<Array<string|Array<Array<string>>>>} Label, text and an optional tooltip per
  *   line. The Embeds line's text is a list of label and tooltip pairs instead.
@@ -375,6 +386,10 @@ function detailLines(job) {
   lines.push(["Embeds", embeds.length ? embeds : "Nothing"]);
   // A fallback the helper took instead of failing; older helpers never send one
   if (typeof job.warning === "string" && job.warning) lines.push(["Note", job.warning]);
+  // Plain lines, not tooltips, so the name and yt-dlp's raw error can be selected and copied
+  if (job.status === "complete" && job.filename) lines.push(["Saved as", job.filename]);
+  const raw = job.status === "error" && typeof job.detail === "string" ? job.detail.trim() : "";
+  if (raw && raw !== metaText(job)) lines.push(["Error", raw]);
   return lines;
 }
 
@@ -525,6 +540,7 @@ function updateRow(row, job) {
   }
   row.channel.textContent = channel;
   row.channel.title = channel;
+  row.remove.hidden = !(canRemove && FINISHED.has(job.status));
   row.job = job;
   if (row.expanded) renderDetails(row, job);
   row.tag.textContent = formatTag(job.options);
@@ -617,7 +633,19 @@ function setCollapsed(block, collapsed) {
 }
 
 /**
- * Run one action on several jobs of a group, for Cancel all and Retry failed.
+ * Whether Pause all stops a job. Queued items pause too, or the helper would start them as
+ * the downloading ones stop; a job already processing is left to finish, as its row offers
+ * no Pause either.
+ * @param {object} job - Job from the backend.
+ * @returns {boolean} True for a downloading or queued job.
+ */
+function pausable(job) {
+  return job.status === "downloading" || job.status === "queued";
+}
+
+/**
+ * Run one action on several jobs of a group, for Pause all, Resume all, Cancel all and Retry
+ * failed.
  * @param {Array<object>} jobs - Jobs to act on.
  * @param {string} action - Job action.
  * @param {HTMLButtonElement} button - Button to disable while the requests run.
@@ -626,17 +654,20 @@ async function runGroupAction(jobs, action, button) {
   button.disabled = true;
   // A playlist can hold 2000 jobs. All at once, the requests queue behind Firefox's few
   // connections per host and the later ones time out, so they go GROUP_ACTION_BATCH at a time.
-  // Running jobs are cancelled last: cancelling one frees a slot, which would start a queued
-  // job only for its own cancel to kill it moments later.
+  // Running jobs are cancelled or paused last: stopping one frees a slot, which would start a
+  // queued job only for its own cancel or pause to stop it moments later.
   const running = (job) => job.status === "downloading" || job.status === "processing";
-  const order = action === "cancel" ? [...jobs.filter((job) => !running(job)), ...jobs.filter(running)] : jobs;
+  const stops = action === "cancel" || action === "pause";
+  const order = stops ? [...jobs.filter((job) => !running(job)), ...jobs.filter(running)] : jobs;
   const results = [];
   for (let i = 0; i < order.length; i += GROUP_ACTION_BATCH) {
     const batch = order.slice(i, i + GROUP_ACTION_BATCH);
     results.push(...(await Promise.all(batch.map((job) => send({type: "jobAction", id: job.id, action})))));
   }
   button.disabled = false;
-  const failed = results.find((res) => !res.ok);
+  // A 409 is a job that changed state since the last poll (finished, or paused by hand), so
+  // the action no longer applies to it; only other failures are worth reporting
+  const failed = results.find((res) => !res.ok && res.status !== 409);
   if (failed) showMessage(failed.error);
 }
 
@@ -687,6 +718,8 @@ function updateGroup(block, entry) {
   // clicks read block.jobs, so they act on the latest state
   block.jobs = jobs;
   const labels = [];
+  if (jobs.some(pausable)) labels.push("pause");
+  if (jobs.some((job) => job.status === "paused")) labels.push("resume");
   if (active.length) labels.push("cancel");
   else if (failed.length) labels.push("retry");
   if (done.length) labels.push("reveal");
@@ -701,13 +734,14 @@ function updateGroup(block, entry) {
 /**
  * Build one group-wide action button.
  * @param {object} block - Group block from {@link getBlock}.
- * @param {"cancel"|"retry"|"reveal"} action - Cancel every active item, retry every failed or
+ * @param {"pause"|"resume"|"cancel"|"retry"|"reveal"} action - Pause every downloading or
+ *   queued item, resume every paused one, cancel every active one, retry every failed or
  *   cancelled one, or show the group's folder (through its first finished file).
  * @param {string} retryLabel - Label for the retry button: Retry failed, Retry cancelled or Retry all.
  * @returns {HTMLButtonElement} The button.
  */
 function groupButton(block, action, retryLabel) {
-  const label = {cancel: "Cancel all", retry: retryLabel, reveal: "Show folder"}[action];
+  const label = {pause: "Pause all", resume: "Resume all", cancel: "Cancel all", retry: retryLabel, reveal: "Show folder"}[action];
   const button = el("button", "btn", label);
   button.type = "button";
   button.addEventListener("click", () => {
@@ -715,6 +749,10 @@ function groupButton(block, action, retryLabel) {
     if (action === "reveal") {
       const done = jobs.find((job) => job.status === "complete");
       if (done) runAction(done.id, "reveal", button);
+    } else if (action === "pause") {
+      runGroupAction(jobs.filter(pausable), "pause", button);
+    } else if (action === "resume") {
+      runGroupAction(jobs.filter((job) => job.status === "paused"), "resume", button);
     } else if (action === "cancel") {
       runGroupAction(jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status)), "cancel", button);
     } else {
@@ -835,6 +873,7 @@ function renderBackend(backend) {
   const health = backend && backend.reachable ? backend.health : null;
   els.dot.className = health ? "dot ok" : "dot bad";
   const setup = health ? format.setupStatus(health) : null;
+  canRemove = Boolean(health && health.remove_job === true);
   // Only a helper that reports setup_retry has POST /setup
   els.retry.hidden = !(setup && setup.state === "error" && health.setup_retry === true);
   els.retry.disabled = busy.setup;

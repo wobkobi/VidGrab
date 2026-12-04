@@ -167,6 +167,8 @@ YTDL.api = (function () {
     listJobs: () => request("GET", "/jobs", {timeout: TIMEOUTS.jobs}),
     jobAction: (id, action) =>
       request("POST", `/jobs/${encodeURIComponent(id)}/${action}`, {timeout: TIMEOUTS.jobs}),
+    // Forgets one finished job; only helpers whose /health has remove_job know it
+    removeJob: (id) => request("DELETE", `/jobs/${encodeURIComponent(id)}`, {timeout: TIMEOUTS.jobs}),
     // failed: also clear downloads with a failed job. A helper before 2.10.0 ignores it and
     // always clears them.
     clearFinished: (failed = false) =>
