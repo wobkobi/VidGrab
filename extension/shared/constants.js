@@ -457,39 +457,6 @@ YTDL.constants = (function () {
   }
 
   /**
-   * Find the single video a YouTube link points to, for the link menu.
-   * Takes youtu.be/<id>, and /watch?v=<id>, /shorts/<id>, /live/<id> and /embed/<id> on
-   * youtube.com or any of its subdomains (www, m, music), and ignores every other parameter, so
-   * a watch link with &list= stands for just its video. Playlist pages, channels and anything
-   * off YouTube give null, youtube-nocookie.com embeds included (no host permission there).
-   * @param {unknown} href - Link or tab URL.
-   * @returns {{videoId: string, url: string}|null} The 11-character id and the canonical URL the
-   *   helper is sent (a Short keeps its /shorts/ form, as on the Shorts page; live and embed
-   *   links become watch links), or null.
-   */
-  function videoLink(href) {
-    if (typeof href !== "string") return null;
-    let parsed;
-    try {
-      parsed = new URL(href);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    const host = parsed.hostname.toLowerCase();
-    const valid = (id) => (typeof id === "string" && /^[\w-]{11}$/.test(id) ? id : null);
-    const watch = (id) => (id ? {videoId: id, url: `https://www.youtube.com/watch?v=${id}`} : null);
-    if (host === "youtu.be") return watch(valid(parsed.pathname.split("/")[1]));
-    if (host !== "youtube.com" && !host.endsWith(".youtube.com")) return null;
-    if (parsed.pathname === "/watch") return watch(valid(parsed.searchParams.get("v")));
-    const path = /^\/(shorts|live|embed)\/([^/]+)\/?$/.exec(parsed.pathname);
-    // "videoseries" fits the id pattern but is the embed player's playlist placeholder
-    const id = path && path[2] !== "videoseries" ? valid(path[2]) : null;
-    if (!id) return null;
-    return path[1] === "shorts" ? {videoId: id, url: `https://www.youtube.com/shorts/${id}`} : watch(id);
-  }
-
-  /**
    * Build the playlist page URL for a list id, the one the playlist page's button downloads.
    * Mixes (ids starting with RD, "My Mix" is RDMM) are endless and made up for each viewer, and
    * TL ids are temporary queues; neither has a playlist page, so both give null.
@@ -644,7 +611,6 @@ YTDL.constants = (function () {
     maxSizeValue,
     parseFolder,
     fileOptions,
-    videoLink,
     playlistUrl,
     nativeErrorCode,
     mergeSettings,

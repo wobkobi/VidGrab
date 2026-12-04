@@ -59,11 +59,6 @@ All notable changes to this project are documented here. The format follows
   don't get it.
 - **Three-dot menu:** Playlist cards have a Download playlist... item that opens the panel for
   the whole playlist. Mixes still get no item.
-- **Right-click menu:** Download with VidGrab on any link to a YouTube video or Short, on any
-  site, downloads it with your defaults. A watch link from a playlist downloads just that video;
-  playlist links get no item.
-- **Installing:** The add-on adds the `menus` permission for the right-click item, which Firefox
-  may ask you to allow when it updates.
 
 ### Changed
 

@@ -28,10 +28,6 @@ A **Download playlist** button in the page header opens the panel in list mode. 
 - Quality is a maximum; items that don't reach it download at their best.
 - The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger playlist queues the first 1000 and says where the rest start. Both limits are in Options.
 
-## Right-click a link
-
-Right-click any link to a YouTube video or Short, on any site (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`), and choose **Download with VidGrab**. It downloads that video with your default options and shows a notification saying "Downloading" and the title, or why it couldn't start (the helper isn't installed or is out of date, or it refused the download). A watch link that also names a playlist downloads just the video; links to a playlist page get no item.
-
 ## Clips
 
 On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:05` or plain seconds. An empty start means the beginning and an empty end the end of the video. **Now** next to each field takes the player's current time.
