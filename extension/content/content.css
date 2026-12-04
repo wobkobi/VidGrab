@@ -370,6 +370,12 @@ html[dark] .yt-dl-panel {
   gap: 8px;
 }
 
+.yt-dl-panel-loading {
+  flex: none;
+  font-size: 12px;
+  line-height: 22px;
+}
+
 .yt-dl-panel-title {
   flex: 1;
   margin: 0;
@@ -419,6 +425,27 @@ html[dark] .yt-dl-panel {
   padding: 2px;
   border-radius: 18px;
   background: var(--yt-dl-chip);
+}
+
+/* Video/Audio tabs and the Preset select share the panel's first row */
+.yt-dl-top-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.yt-dl-top-row > .yt-dl-segmented {
+  flex: 1;
+  min-width: 0;
+}
+
+.yt-dl-preset {
+  flex: none;
+  gap: 6px;
+}
+
+.yt-dl-preset .yt-dl-select-small {
+  max-width: 130px;
 }
 
 .yt-dl-seg {
@@ -783,13 +810,11 @@ html[dark] .yt-dl-panel {
   display: none;
 }
 
+/* Two lines: the preset's name, and what it downloads under it */
 .yt-dl-menu-choice {
+  min-height: 44px;
   padding-left: 52px;
   padding-right: 16px;
-}
-
-.yt-dl-menu-choice-label {
-  flex: 1;
 }
 
 .yt-dl-menu-tag {

@@ -10,7 +10,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   if (!content || !content.ready) return;
 
   const el = content.el;
-  const { DOWNLOAD_PRESETS, PRESET_CUSTOM, METADATA, presetOptions, downloadPreset, metadataBlocked } = YTDL.constants;
+  const { DOWNLOAD_PRESETS, PRESET_CUSTOM, presetOptions, presetMatch, presetSummary, defaultsLabel, sendableOptions } = YTDL.constants;
 
   // Video cards, innermost first: closest() returns the nearest one, so a lockup inside a
   // rich-item renderer resolves to the lockup
@@ -116,31 +116,14 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   }
 
   /**
-   * Short name for the saved defaults: their preset, or the format when they match none.
-   * @param {object} defaults - Settings defaults.
-   * @returns {string} E.g. "Movie", "1080p MP4" or "MP3 audio".
-   */
-  function defaultsLabel(defaults) {
-    const value = downloadPreset(defaults);
-    if (value !== PRESET_CUSTOM) return DOWNLOAD_PRESETS.find((p) => p.value === value).label;
-    if (defaults.kind === "audio") return `${String(defaults.audio_format || "").toUpperCase()} audio`;
-    const quality = defaults.quality === "best" ? "Best" : `${defaults.quality}p`;
-    // A max size always saves MP4, as download() sends it
-    const container = Number(defaults.max_size_mb) > 0 ? "mp4" : String(defaults.container || "");
-    return `${quality} ${container.toUpperCase()}`;
-  }
-
-  /**
-   * Queue a download of url and report the result in a toast. A metadata choice the options
-   * can't carry (a max size, an audio file) goes as off, as the panel sends it.
+   * Queue a download of url and report the result in a toast. The options go through
+   * sendableOptions, as the panel's do.
    * @param {string} url - Watch URL.
    * @param {object} options - Download options.
    * @param {string} label - What the download is called in the toast.
    */
   async function download(url, options, label) {
-    const sent = { ...options };
-    for (const { key } of METADATA) sent[key] = sent[key] === true && !metadataBlocked(key, sent);
-    if (sent.kind === "video" && Number(sent.max_size_mb) > 0) sent.container = "mp4";
+    const sent = sendableOptions(options);
     toast(`Starting ${label} download...`);
     const res = await content.send({ type: "createJobs", url, options: sent });
     if (res.ok) {
@@ -222,13 +205,14 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
    */
   function buildEntry(target, list) {
     const defaults = content.settings.defaults;
-    const defaultPreset = downloadPreset(defaults);
+    const defaultPreset = presetMatch(defaults);
     const finish = () => closeMenu(list);
 
-    const chevron = el("span", { className: "yt-dl-menu-chevron", role: "button", tabindex: "0", "aria-label": "More download choices", "aria-expanded": "false", title: "More download choices" }, [
+    // Mouse-only: the main row itself carries the expanded state, and Right/Left open and close it
+    const chevron = el("span", { className: "yt-dl-menu-chevron", "aria-hidden": "true", title: "More download choices" }, [
       pathIcon(CHEVRON_PATH, "yt-dl-menu-chevron-icon"),
     ]);
-    const main = el("div", { className: "yt-dl-menu-item yt-dl-menu-main", role: "menuitem", tabindex: "0" }, [
+    const main = el("div", { className: "yt-dl-menu-item yt-dl-menu-main", role: "menuitem", tabindex: "0", "aria-haspopup": "true", "aria-expanded": "false" }, [
       content.brandIcon(),
       el("span", { className: "yt-dl-menu-text" }, [el("span", { text: "Download with VidGrab" }), el("span", { className: "yt-dl-menu-sub", text: defaultsLabel(defaults) })]),
       chevron,
@@ -238,8 +222,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
     for (const preset of DOWNLOAD_PRESETS) {
       if (preset.value === PRESET_CUSTOM) continue;
-      const row = el("div", { className: "yt-dl-menu-item yt-dl-menu-choice", role: "menuitem", tabindex: "0" }, [
-        el("span", { className: "yt-dl-menu-choice-label", text: preset.label }),
+      const summary = presetSummary(preset.value);
+      const row = el("div", { className: "yt-dl-menu-item yt-dl-menu-choice", role: "menuitem", tabindex: "0", title: summary }, [
+        el("span", { className: "yt-dl-menu-text" }, [el("span", { text: preset.label }), el("span", { className: "yt-dl-menu-sub", text: summary })]),
         preset.value === defaultPreset ? el("span", { className: "yt-dl-menu-tag", text: "Default" }) : null,
       ]);
       onActivate(row, () => {
@@ -262,7 +247,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
     const setOpen = (open) => {
       choices.hidden = !open;
-      chevron.setAttribute("aria-expanded", String(open));
+      main.setAttribute("aria-expanded", String(open));
       main.classList.toggle("yt-dl-menu-open", open);
       refitMenu(list);
     };
@@ -281,6 +266,15 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       event.preventDefault();
       event.stopPropagation();
       setOpen(event.key === "ArrowRight");
+    });
+    // Left on an unfolded row folds the list back into the main row
+    choices.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key !== "ArrowLeft") return;
+      setOpen(false);
+      main.focus();
     });
 
     const entry = el("div", { className: "yt-dl-menu" }, [main, choices]);

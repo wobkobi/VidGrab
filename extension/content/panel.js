@@ -9,8 +9,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
   const { QUALITIES, CODECS, SIZED_CODECS, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, MAX_SIZES, MAX_SIZE_CUSTOM, LIMITS } = YTDL.constants;
   const { NEEDS_FFMPEG, HELPER_MISSING, maxSizeChoice, maxSizeValue } = YTDL.constants;
-  const { METADATA, DOWNLOAD_PRESETS, presetOptions, downloadPreset, metadataBlocked } = YTDL.constants;
-  const PRESET_CHOICES = DOWNLOAD_PRESETS.map((p) => ({ value: p.value, label: p.label }));
+  const { METADATA, DOWNLOAD_PRESETS, PRESET_CUSTOM, presetOptions, presetMatch, presetSummary, metadataBlocked, sendableOptions } = YTDL.constants;
   const format = YTDL.format;
   const el = content.el;
 
@@ -94,6 +93,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
     ui.title = el("h2", { className: "yt-dl-panel-title", id: titleId, text: heading });
     ui.closeBtn = el("button", { className: "yt-dl-icon-btn", type: "button", "aria-label": "Close", text: "×" });
+    // Loading notes sit on the heading row rather than a line of their own, so the panel keeps
+    // its height when the details arrive (above its button it never shrinks, see position())
+    ui.loading = el("span", { className: "yt-dl-muted yt-dl-panel-loading", role: "status", hidden: true });
     ui.status = el("p", { className: "yt-dl-status", role: "status", "aria-live": "polite" });
 
     ui.videoTab = el("button", { className: "yt-dl-seg", type: "button", "aria-pressed": "true", text: "Video" });
@@ -127,7 +129,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       ui.sizeInput,
     ]);
     ui.sizeError = el("p", { className: "yt-dl-hint yt-dl-hint-error", id: sizeErrorId });
-    ui.sizeHint = el("p", { className: "yt-dl-hint", hidden: true, text: "Converts to fit when no stream is small enough (slower, lower quality)" });
+    ui.sizeHint = el("p", { className: "yt-dl-hint", hidden: true, text: "Converts to fit if needed (slower, lower quality)", title: "Converts to fit when no stream is small enough" });
     ui.av1Hint = el("p", {
       className: "yt-dl-hint",
       hidden: true,
@@ -202,27 +204,24 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     });
 
     // Picking a preset sets every choice in the panel; changing any of them by hand moves the
-    // select to the preset they now match (or Custom). It sits with the boxes in Extras, closed
-    // by default and never saved, so the panel opens short; the summary line says what is set.
+    // select to the preset they now match (or Custom). It shares the tabs' row, never saved.
     const presetId = `yt-dl-field-preset-${++idCounter}`;
     ui.preset = el("select", { className: "yt-dl-select yt-dl-select-small", id: presetId, name: "preset" });
+    ui.presetField = el("div", { className: "yt-dl-inline-field yt-dl-preset" }, [el("label", { className: "yt-dl-label", for: presetId, text: "Preset" }), ui.preset]);
+    // The boxes sit in Extras, closed by default so the panel opens short; the summary line
+    // says what will be embedded
     ui.extrasSummary = el("span", { className: "yt-dl-muted yt-dl-extras-summary" });
     ui.extrasToggle = el("summary", {}, [el("span", { className: "yt-dl-extras-title", text: "Extras" }), ui.extrasSummary]);
     ui.extras = el("details", { className: "yt-dl-extras" }, [
       ui.extrasToggle,
-      el("div", { className: "yt-dl-section" }, [
-        el("div", { className: "yt-dl-inline-field" }, [el("label", { className: "yt-dl-label", for: presetId, text: "Preset" }), ui.preset]),
-        el("fieldset", { className: "yt-dl-fieldset" }, [
-          el("legend", { className: "yt-dl-label", text: "Embed in the file" }),
-          el("div", { className: "yt-dl-checks" }, checks),
-        ]),
-      ]),
+      // No visible legend: the Extras row above already heads the boxes
+      el("fieldset", { className: "yt-dl-section yt-dl-fieldset", "aria-label": "Embed in the file" }, [el("div", { className: "yt-dl-checks" }, checks)]),
     ]);
 
     ui.ffmpegHint = el("p", {
       className: "yt-dl-hint yt-dl-hint-warn",
       hidden: true,
-      text: "ffmpeg was not found, so qualities above 720p, max size, clips and MP3 are unavailable. The helper sets ffmpeg up by itself; check the toolbar popup for setup errors.",
+      text: "ffmpeg was not found, so MP3, qualities above 720p, max size, clips and embeds are unavailable. The helper sets ffmpeg up by itself; check the toolbar popup for setup errors.",
     });
 
     if (mode === "list") {
@@ -261,9 +260,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       "div",
       { className: "yt-dl-panel", role: "dialog", "aria-modal": "false", "aria-labelledby": titleId, tabindex: "-1" },
       [
-        el("div", { className: "yt-dl-panel-header" }, [ui.title, ui.closeBtn]),
+        el("div", { className: "yt-dl-panel-header" }, [ui.title, ui.loading, ui.closeBtn]),
         ui.status,
-        toggle,
+        el("div", { className: "yt-dl-top-row" }, [toggle, ui.presetField]),
         ui.videoSection,
         ui.audioSection,
         ui.clipSection || null,
@@ -396,15 +395,13 @@ ${detail}`);
     // Before the metadata boxes, which read the clip it fills in
     const clipOk = clipValid();
     renderMetadata();
-    // Last, once the size, codec and container above have settled. Matched against what the
-    // controls show: under a max size the codec and container on screen, not the hidden choices
-    // kept for when it is turned off, and boxes the size or tab greys out as unticked (a clip's
-    // greyed boxes still count, since the clip is per video and never part of a preset).
-    const shown = { ...options, codec: ui.codec.value, container: ui.container.value };
-    for (const key of METADATA_KEYS) {
-      shown[key] = options[key] === true && !metadataBlocked(key, { ...options, clip_start: 0, clip_end: 0 });
-    }
-    fillSelect(ui.preset, PRESET_CHOICES, downloadPreset(shown));
+    // Last, once the size, codec and container above have settled. Matched against the codec
+    // and container on screen, which a Custom size still waiting for its number already shows
+    // as sized. Custom is only offered as the current match: picked, it would change nothing.
+    const matched = presetMatch({ ...options, codec: ui.codec.value, container: ui.container.value });
+    const presets = DOWNLOAD_PRESETS.map((p) => ({ value: p.value, label: p.label, disabled: p.value === PRESET_CUSTOM && matched !== PRESET_CUSTOM }));
+    fillSelect(ui.preset, presets, matched);
+    for (const option of ui.preset.options) option.title = presetSummary(option.value);
     ui.preset.disabled = state.busy;
     renderExtrasSummary();
     if (ui.clipSection) {
@@ -493,16 +490,14 @@ ${detail}`);
   }
 
   /**
-   * Fill the Extras summary line with the preset the select shows and what will really be
-   * embedded: boxes greyed out by the tab, max size, clip or a missing ffmpeg are left out, so it
-   * describes this download rather than the saved choices. Runs after the preset select is set.
+   * Fill the Extras summary line with what will really be embedded: boxes greyed out by the tab,
+   * max size, clip or a missing ffmpeg are left out, so it describes this download rather than
+   * the saved choices.
    */
   function renderExtrasSummary() {
     const { ui, options } = state;
-    const preset = ui.preset.selectedOptions[0];
     const embedded = METADATA.filter(({ key }) => options[key] === true && !metadataReason(key)).map(({ short }) => short);
-    const embeds = embedded.length ? embedded.join(", ") : "Nothing embedded";
-    const text = preset ? `${preset.textContent} · ${embeds}` : embeds;
+    const text = embedded.length ? embedded.join(", ") : "Nothing embedded";
     ui.extrasSummary.textContent = text;
     ui.extrasToggle.title = text;
   }
@@ -633,7 +628,8 @@ ${detail}`);
   async function loadInfo() {
     const token = state.token;
     state.info = null;
-    setStatus(state.mode === "list" ? "Loading list details..." : "Loading formats...");
+    state.ui.loading.textContent = "Loading...";
+    state.ui.loading.hidden = false;
     render();
 
     const known = content.backend && content.backend.health;
@@ -642,6 +638,7 @@ ${detail}`);
       known ? Promise.resolve({ ok: true, data: content.backend }) : content.send({ type: "health" }),
     ]);
     if (!state || state.token !== token) return;
+    state.ui.loading.hidden = true;
 
     if (healthRes.ok && healthRes.data && healthRes.data.health) {
       state.ffmpeg = Boolean(healthRes.data.health.ffmpeg);
@@ -649,7 +646,7 @@ ${detail}`);
 
     if (infoRes.ok) {
       state.info = infoRes.data;
-      if (infoRes.data && infoRes.data.title) state.ui.title.textContent = infoRes.data.title;
+      if (infoRes.data && infoRes.data.title && !state.ownPage) state.ui.title.textContent = infoRes.data.title;
       setStatus("");
     } else if (infoRes.code === HELPER_MISSING) {
       setStatus(content.helperMissingText(infoRes), "error");
@@ -677,10 +674,10 @@ ${detail}`);
    * @returns {object} Download options.
    */
   function jobOptions() {
-    const out = currentOptions();
+    const out = sendableOptions(currentOptions());
     if (state.options.clip_start > 0) out.clip_start = state.options.clip_start;
     if (state.options.clip_end > 0) out.clip_end = state.options.clip_end;
-    // A blocked choice goes as off, so the job's details list only what was embedded
+    // Also off: a choice this video has none of, or one a missing ffmpeg rules out
     for (const key of METADATA_KEYS) out[key] = out[key] === true && !metadataReason(key);
     return out;
   }
@@ -1098,6 +1095,9 @@ ${detail}`);
     close();
 
     const mode = opts.mode === "list" ? "list" : "video";
+    // On the video's own watch page or Short the title is already on screen, so the panel
+    // keeps its one-line heading; from a card's menu elsewhere it names the video
+    const ownPage = mode === "video" && Boolean(content.page.videoId) && content.videoIdFromUrl(opts.url) === content.page.videoId;
     const ui = buildPanel(mode, opts.heading || (mode === "list" ? "Download list" : "Download video"));
     state = {
       token: ++idCounter,
@@ -1114,6 +1114,7 @@ ${detail}`);
       // Button position at the last placement, for trackAnchor
       anchorRect: null,
       onClose: opts.onClose,
+      ownPage,
       options: { ...content.settings.defaults },
       info: null,
       ffmpeg: null,

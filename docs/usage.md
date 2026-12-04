@@ -8,14 +8,14 @@ A split button sits next to Like (on Shorts, in the action bar).
 
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
-- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times, and an **Extras** row holding the [preset](#presets) and [metadata](#metadata). **Save as default** changes what the main button does.
+- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times, a [preset](#presets) beside the Video and Audio tabs, and an **Extras** row holding the [metadata](#metadata). **Save as default** changes what the main button does.
 - **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
 The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
 
 ## Three-dot menu
 
-On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end unfolds the presets (Standard, Movie, Music / podcast and the rest) to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
+On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end (or the Right arrow key) unfolds the presets (Standard, Movie, Music / podcast and the rest), each with what it downloads under its name, to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
 
 ## Playlists
 
@@ -37,7 +37,7 @@ On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:
 
 ## Presets
 
-The **Preset**, under **Extras** in the panel, sets the whole download in one go:
+The **Preset**, beside the Video and Audio tabs in the panel, sets the whole download in one go. Hovering a preset in the list (or in the three-dot menu) shows what it downloads:
 
 | Preset | Download | Embeds |
 |---|---|---|
@@ -52,7 +52,7 @@ Changing anything by hand switches it to **Custom**. Standard is what a fresh in
 
 ## Metadata
 
-The boxes under **Extras** in the panel choose what is embedded in the file besides the video and sound. Extras starts closed; its line shows the preset and what will be embedded, such as `Movie · Tags, Cover, Chapters, Subs, Dubs`. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
+The boxes under **Extras** in the panel choose what is embedded in the file besides the video and sound. Extras starts closed; its line shows what will be embedded, such as `Tags, Cover, Chapters, Subs, Dubs`. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
 
 Every file except an MKV video also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
 

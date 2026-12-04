@@ -286,3 +286,46 @@ test("mergeSettings keeps boolean metadata defaults only", () => {
   assert.equal(merged.defaults.embed_chapters, false);
   assert.equal(merged.defaults.embed_thumbnail, false);
 });
+
+test("presetMatch counts boxes the tab or size greys out as unticked", () => {
+  const music = constants.presetOptions("music");
+  assert.equal(constants.presetMatch({...music, embed_subs: true, embed_dubs: true}), "music");
+  assert.equal(constants.downloadPreset({...music, embed_subs: true}), constants.PRESET_CUSTOM);
+  const discord = constants.presetOptions("discord");
+  assert.equal(constants.presetMatch({...discord, embed_thumbnail: true, container: "mkv", codec: "h264"}), "discord");
+  // A clip is per video, so it never changes the preset
+  assert.equal(constants.presetMatch({...constants.presetOptions("movie"), clip_start: 10}), "movie");
+});
+
+test("sendableOptions drops blocked embeds and forces MP4 under a max size", () => {
+  const sent = constants.sendableOptions({kind: "video", container: "mkv", max_size_mb: 20, embed_tags: true, embed_subs: true});
+  assert.equal(sent.container, "mp4");
+  assert.equal(sent.embed_tags, true);
+  assert.equal(sent.embed_subs, false);
+  assert.equal(sent.embed_dubs, false);
+  const clip = constants.sendableOptions({kind: "video", container: "mkv", max_size_mb: 0, clip_start: 5, embed_chapters: true});
+  assert.equal(clip.container, "mkv");
+  assert.equal(clip.embed_chapters, false);
+});
+
+test("presetSummary describes each preset", () => {
+  assert.equal(constants.presetSummary("standard"), "Best MP4");
+  assert.equal(constants.presetSummary("movie"), "Best MP4 · Tags, Cover, Chapters, Subs, Dubs");
+  assert.equal(constants.presetSummary("music"), "MP3 320 kbps · Tags, Cover, Chapters");
+  assert.equal(constants.presetSummary("discord"), "1080p MP4 · max 20 MB");
+  assert.equal(constants.presetSummary("phone"), "1080p H.264 MP4 · Tags, Cover");
+  assert.equal(constants.presetSummary(constants.PRESET_CUSTOM), "");
+  for (const preset of constants.DOWNLOAD_PRESETS) {
+    if (preset.value !== constants.PRESET_CUSTOM) assert.ok(constants.presetSummary(preset.value), preset.value);
+  }
+});
+
+test("defaultsLabel names the preset, or the streams with any max size", () => {
+  const defaults = constants.DEFAULT_SETTINGS.defaults;
+  assert.equal(constants.defaultsLabel(defaults), "Standard");
+  assert.equal(constants.defaultsLabel({...defaults, quality: "720"}), "720p MP4");
+  assert.equal(constants.defaultsLabel({...defaults, max_size_mb: 37}), "Best MP4 · max 37 MB");
+  assert.equal(constants.defaultsLabel({...defaults, max_size_mb: 1000}), "Best MP4 · max 1 GB");
+  assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "m4a"}), "M4A");
+  assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "mp3", audio_bitrate: "192"}), "MP3 192 kbps");
+});

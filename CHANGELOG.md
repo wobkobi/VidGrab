@@ -27,12 +27,35 @@ All notable changes to this project are documented here. The format follows
 - **Popup:** The details' Format line is now File, showing just the file type and size, without
   yt-dlp's format id (such as `401+140-19`). The Audio line counts the tracks when dubs are added.
 - **Popup:** The add-on needs helper 2.14.0 or newer.
+- **Panel:** The Preset select sits beside the Video and Audio tabs instead of inside Extras, and
+  hovering a preset in the list shows what it downloads. Custom is only shown while it is what
+  the choices match, since picking it did nothing.
+- **Panel:** On a video's own page the panel's heading stays "Download video" instead of
+  repeating the title shown under the player, and the max size note fits on one line, so the
+  panel is shorter. "Loading..." shows beside the heading instead of on a line of its own, so a
+  panel above its button no longer keeps an empty strip at the bottom once loaded.
+- **Three-dot menu:** Each preset shows what it downloads under its name, such as `1080p H.264
+  MP4 · Tags, Cover`, and the Left arrow key folds the presets back up.
+- **Download button:** Its tooltip names the default it downloads with, such as "Download as
+  Movie". A default with a max size that matches no preset shows the size too.
+- **Options:** Metadata boxes the type or max size rules out are greyed out, as in the panel,
+  and keep your choice. The preset reads the same in the options, the panel and the three-dot
+  menu.
+- **Options:** Reset all to defaults fills the form with the defaults; Save applies them.
+- **Popup:** Tooltips in a download's details open above the item, clear of the mouse pointer.
+- **Popup:** The ffmpeg notes in the popup, panel and options list clips and embeds among what
+  needs it, and say the helper sets ffmpeg up by itself.
 
 ### Fixed
 
 - **Popup:** A download's details no longer list Subtitles, Dubbed audio or Chapters as embedded
   when the video had none to add (for dubs, when it had only YouTube's automatic AI dubs, which
   are skipped).
+- **Popup:** A download that failed before its format was picked no longer lists Dubbed audio as
+  embedded.
+- **Popup:** Screen readers no longer read out the job list every second while downloads run.
+- **Download button:** Its screen reader label and the playlist button's tooltip say VidGrab
+  instead of yt-dl.
 
 ## [2.13.0] - 2026-12-04
 

@@ -81,6 +81,7 @@ function buildMetadataChecks() {
     input.name = key;
     const hint = document.createElement("span");
     hint.className = "hint";
+    hint.id = `${key}-hint`;
     hint.textContent = title;
     const text = document.createElement("span");
     text.append(label, hint);
@@ -92,21 +93,43 @@ function buildMetadataChecks() {
 }
 
 /**
- * The metadata boxes as METADATA keys mapped to booleans.
+ * The metadata boxes as METADATA keys mapped to booleans. A box greyed out by the type or max
+ * size shows unticked, but its choice is kept in data-wanted and saved as it was.
  * @returns {object} Current choices.
  */
 function metadataChoices() {
-  return Object.fromEntries(constants.METADATA.map(({key}) => [key, field(key).checked]));
+  return Object.fromEntries(constants.METADATA.map(({key}) => [key, boxWanted(field(key))]));
 }
 
 /**
- * Put the preset select on the preset the whole default download matches, or Custom. An
- * invalid custom size counts as no size, which matches no sized preset.
+ * Whether a metadata box is chosen, counting the kept choice of a greyed-out one.
+ * @param {HTMLInputElement} box - A metadata checkbox.
+ * @returns {boolean} The choice.
+ */
+function boxWanted(box) {
+  return box.disabled ? box.dataset.wanted === "true" : box.checked;
+}
+
+/**
+ * Set a metadata box's choice, kept in data-wanted while the box is greyed out.
+ * @param {HTMLInputElement} box - A metadata checkbox.
+ * @param {boolean} on - The choice.
+ */
+function setBox(box, on) {
+  box.dataset.wanted = String(on);
+  box.checked = on && !box.disabled;
+}
+
+/**
+ * Put the preset select on the preset the whole default download matches, or Custom. A Custom
+ * size still waiting for a valid number counts as sized (1 MB, which no preset uses), as the
+ * greyed boxes and the MP4 container already show it.
  */
 function syncPreset() {
-  const options = {max_size_mb: constants.maxSizeValue(field("max_size").value, field("max_size_custom").value) || 0, ...metadataChoices()};
+  const size = constants.maxSizeValue(field("max_size").value, field("max_size_custom").value);
+  const options = {max_size_mb: size === null ? constants.LIMITS.max_size_mb.min : size, ...metadataChoices()};
   for (const key of DEFAULT_FIELDS) options[key] = field(key).value;
-  field("preset").value = constants.downloadPreset(options);
+  field("preset").value = constants.presetMatch(options);
 }
 
 /**
@@ -128,7 +151,7 @@ function applyPreset(value) {
       field("max_size").value = constants.maxSizeChoice(on);
       field("max_size_custom").value = "";
     } else if (key.startsWith("embed_")) {
-      field(key).checked = on;
+      setBox(field(key), on);
     } else {
       field(key).value = on;
     }
@@ -160,15 +183,28 @@ function updateDependentFields() {
   customSizeLabel.hidden = choice !== constants.MAX_SIZE_CUSTOM;
   sizeHint.hidden = !sized;
 
-  const needs = constants.NEEDS_FFMPEG({
-    kind,
-    quality: field("quality").value,
-    audio_format: field("audio_format").value,
-    max_size_mb: choice === "0" ? 0 : 1,
-  });
+  // Grey out the boxes the type or max size rules out, as the panel does, keeping the choice
+  const blockedBy = {kind, max_size_mb: sized ? 1 : 0};
+  for (const {key, title} of constants.METADATA) {
+    const box = field(key);
+    const wanted = boxWanted(box);
+    const reason = constants.metadataBlocked(key, blockedBy);
+    box.disabled = Boolean(reason);
+    setBox(box, wanted);
+    document.getElementById(`${key}-hint`).textContent = reason ? `${title}. ${reason}.` : title;
+    box.closest(".check").classList.toggle("off", Boolean(reason));
+  }
+
+  const needs =
+    constants.NEEDS_FFMPEG({
+      kind,
+      quality: field("quality").value,
+      audio_format: field("audio_format").value,
+      max_size_mb: choice === "0" ? 0 : 1,
+    }) || constants.METADATA.some(({key}) => field(key).checked);
   ffmpegHint.hidden = !(needs && hasFfmpeg === false);
   ffmpegHint.textContent =
-    "ffmpeg was not found. This default needs it (MP3, video above 720p, or a max size); install ffmpeg or pick 720p, M4A and no max size.";
+    "ffmpeg was not found. This default needs it (MP3, video above 720p, a max size or an embed). The helper sets ffmpeg up by itself; check the toolbar popup for setup errors, or pick 720p, M4A, no max size and no embeds.";
 }
 
 /**
@@ -181,7 +217,10 @@ function fillForm(settings) {
   const size = settings.defaults.max_size_mb;
   field("max_size").value = constants.maxSizeChoice(size);
   field("max_size_custom").value = field("max_size").value === constants.MAX_SIZE_CUSTOM ? String(size) : "";
-  for (const {key} of constants.METADATA) field(key).checked = settings.defaults[key] === true;
+  for (const {key} of constants.METADATA) {
+    field(key).disabled = false;
+    setBox(field(key), settings.defaults[key] === true);
+  }
   for (const key of SELECTOR_FIELDS) field(key).value = settings.selectors[key];
   for (const key of Object.keys(NUMBER_FIELDS)) field(key).value = settings[key];
   field("cookies").checked = settings.cookies;
@@ -306,13 +345,16 @@ async function testBackend() {
   const parts = [
     `Backend v${health.version} running`,
     `yt-dlp ${health.yt_dlp_version}${health.update_available ? ` (update to ${health.yt_dlp_latest} available)` : ""}`,
-    health.ffmpeg ? "ffmpeg found" : "ffmpeg missing: MP3, video above 720p and max size are unavailable",
+    health.ffmpeg ? "ffmpeg found" : constants.FFMPEG_MISSING,
   ];
   setStatus(testStatus, parts.join(" · "), health.ffmpeg ? "ok" : "bad");
 }
 
 form.addEventListener("change", (event) => {
-  if (["kind", "quality", "audio_format", "max_size"].includes(event.target.id)) updateDependentFields();
+  if (["kind", "quality", "audio_format", "max_size"].includes(event.target.id) || event.target.id.startsWith("embed_")) {
+    if (event.target.id.startsWith("embed_")) setBox(event.target, event.target.checked);
+    updateDependentFields();
+  }
   if (event.target.id === "max_size" && event.target.value === constants.MAX_SIZE_CUSTOM) field("max_size_custom").focus();
   if (event.target.id === "preset") applyPreset(event.target.value);
   syncPreset();
@@ -329,8 +371,10 @@ form.addEventListener("submit", (event) => {
   persist(settings, "Saved.");
 });
 
+// Fills the form only, like Reset selectors, so Save is still the step that changes anything
 document.getElementById("reset").addEventListener("click", () => {
-  persist(constants.mergeSettings(undefined), "Defaults restored.");
+  fillForm(constants.mergeSettings(undefined));
+  setStatus(saveStatus, "Defaults loaded. Save to apply.");
 });
 
 document.getElementById("reset-selectors").addEventListener("click", () => {
@@ -341,6 +385,7 @@ document.getElementById("reset-selectors").addEventListener("click", () => {
 testButton.addEventListener("click", testBackend);
 
 populateSelects();
+for (const option of field("preset").options) option.title = constants.presetSummary(option.value);
 buildMetadataChecks();
 document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
 load().then(testBackend);
