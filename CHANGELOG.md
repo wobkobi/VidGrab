@@ -5,15 +5,31 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
-## [2.13.1] - 2026-12-04
+## [2.14.0] - 2026-12-04
+
+### Added
+
+- **Popup:** Hovering Subtitles, Dubbed audio or Chapters in a download's details shows what went
+  in: the subtitle languages, the audio languages (original first) or the number of chapters.
+- **Panel:** On a single video, the Subtitles, Dubbed audio and Chapters boxes are greyed out with
+  "None on this video" when it has none, and otherwise list what it has on hover. Your choice is
+  kept for the next video.
+- **Helper:** Jobs report the subtitles, audio languages and chapters they embed (`embedded`), and
+  `/info` reports what a video has (`extras`).
+
+### Changed
+
+- **Popup:** The details' hover text is a larger tooltip inside the popup, in place of the
+  browser's small one, and no longer shows raw codec names such as `av01.0.12M.08`.
+- **Popup:** The details' Format line is now File, showing just the file type and size, without
+  yt-dlp's format id (such as `401+140-19`). The Audio line counts the tracks when dubs are added.
+- **Popup:** The add-on needs helper 2.14.0 or newer.
 
 ### Fixed
 
-- **Popup:** A download's details no longer list Dubbed audio as embedded when the video had no
-  dubs to add (only YouTube's automatic AI dubs, which are skipped); they say "none found". When
-  dubs are added, the Audio line counts the tracks.
-- **Popup:** The details' Format line is now File, showing just the file type and size, without
-  yt-dlp's format id (such as `401+140-19`).
+- **Popup:** A download's details no longer list Subtitles, Dubbed audio or Chapters as embedded
+  when the video had none to add (for dubs, when it had only YouTube's automatic AI dubs, which
+  are skipped).
 
 ## [2.13.0] - 2026-12-04
 

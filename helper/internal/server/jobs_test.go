@@ -1155,7 +1155,7 @@ func TestJobShape(t *testing.T) {
 	}
 	raw := marshalMap(t, jobs[0])
 	want := []string{"id", "group_id", "group_title", "url", "title", "channel", "kind", "status", "stage", "percent", "speed",
-		"eta", "filename", "filepath", "error", "detail", "options", "created_at", "format", "converted"}
+		"eta", "filename", "filepath", "error", "detail", "options", "created_at", "format", "converted", "embedded"}
 	if got := sortedKeys(raw); !slices.Equal(got, sorted(want)) {
 		t.Fatalf("keys %v", got)
 	}

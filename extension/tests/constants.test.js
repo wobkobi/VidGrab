@@ -161,8 +161,9 @@ test("helperOutdated flags helpers older than MIN_HELPER_VERSION only", () => {
   assert.equal(constants.helperOutdated("2.5.9"), true);
   assert.equal(constants.helperOutdated(constants.MIN_HELPER_VERSION), false);
   assert.equal(constants.helperOutdated("2.12.9"), true);
-  assert.equal(constants.helperOutdated("2.13.1"), false);
+  assert.equal(constants.helperOutdated("2.13.1"), true);
   assert.equal(constants.helperOutdated("2.14.0"), false);
+  assert.equal(constants.helperOutdated("2.14.1"), false);
   assert.equal(constants.helperOutdated("3.0"), false);
   for (const version of ["dev", "", null, undefined, 2]) assert.equal(constants.helperOutdated(version), false);
 });

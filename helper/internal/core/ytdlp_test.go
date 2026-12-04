@@ -903,12 +903,62 @@ func TestParserClipProgress(t *testing.T) {
 	}
 }
 
+func TestParserEmbeds(t *testing.T) {
+	p := NewOutputParser(1)
+	u := p.Feed(SubsPrefix + `[{"name": "English", "ext": "vtt"}, {"name": "German", "ext": "vtt"}, {"ext": "srt"}]`)
+	if u == nil || !slices.Equal(u.Subtitles, []string{"English", "German", "Unnamed"}) {
+		t.Fatalf("subtitles update = %+v", u)
+	}
+	// A video with none prints NA, which still says what was embedded: nothing
+	if u := p.Feed(SubsPrefix + "NA"); u == nil || u.Subtitles == nil || len(u.Subtitles) != 0 {
+		t.Fatalf("no subtitles update = %+v", u)
+	}
+	if u := p.Feed(ChaptersPrefix + `["Intro", "The cool thing", "End"]`); u == nil || u.Chapters == nil || *u.Chapters != 3 {
+		t.Fatalf("chapters update = %+v", u)
+	}
+	if u := p.Feed(ChaptersPrefix + "NA"); u == nil || u.Chapters == nil || *u.Chapters != 0 {
+		t.Fatalf("no chapters update = %+v", u)
+	}
+	if u := p.Feed(TitlePrefix + "A title"); u.Subtitles != nil || u.Chapters != nil {
+		t.Fatalf("other lines should leave the embeds unset: %+v", u)
+	}
+}
+
+func TestExtrasOf(t *testing.T) {
+	raw := loadInfo(t, "dubs-recorded.json")
+	raw["subtitles"] = map[string]any{
+		"en":        []any{map[string]any{"ext": "vtt", "name": "English"}},
+		"de":        []any{map[string]any{"ext": "vtt", "name": "German"}},
+		"tlh":       []any{map[string]any{"ext": "vtt"}},
+		"live_chat": []any{map[string]any{"ext": "json"}},
+	}
+	raw["chapters"] = []any{map[string]any{"title": "Intro"}, map[string]any{"title": "End"}}
+	extras := ExtrasOf(raw)
+	if !slices.Equal(extras.Subtitles, []string{"English", "German", "tlh"}) || extras.Chapters != 2 {
+		t.Fatalf("extras = %+v", extras)
+	}
+	if !slices.Equal(extras.Dubs, TrackLanguages(raw, DubbedAudio(raw, "mp4"))) || len(extras.Dubs) != 6 || extras.Dubs[0] != "es" {
+		t.Fatalf("dubs = %v", extras.Dubs)
+	}
+	// Nothing to add still gives empty lists, so the panel can tell "none" from "not known"
+	empty := ExtrasOf(map[string]any{})
+	if empty.Subtitles == nil || empty.Dubs == nil || len(empty.Subtitles)+len(empty.Dubs)+empty.Chapters != 0 {
+		t.Fatalf("empty extras = %+v", empty)
+	}
+	if info := SummariseInfo(raw, KindVideo); info.Extras == nil {
+		t.Fatal("a video's /info should carry its extras")
+	}
+	if info := SummariseInfo(map[string]any{"entries": []any{}}, KindPlaylist); info.Extras != nil {
+		t.Fatal("a playlist's /info has no extras")
+	}
+}
+
 func TestMetadataArgs(t *testing.T) {
-	// The flags after the summary and any blanked fields
+	// The flags after the summary, any blanked fields and the prints (checked below)
 	flags := func(args []string) []string {
 		var out []string
 		for i := 0; i < len(args); i++ {
-			if args[i] == "--parse-metadata" {
+			if args[i] == "--parse-metadata" || args[i] == "--print" {
 				i++
 				continue
 			}
@@ -948,6 +998,18 @@ func TestMetadataArgs(t *testing.T) {
 		args := MetadataArgs(c.opts)
 		if got := flags(args); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		// The chapter and subtitle prints go with the flags that embed them
+		printed := func(prefix string) bool {
+			return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "before_dl:"+prefix) })
+		}
+		embedsChapters := slices.Contains(args, "--embed-chapters") ||
+			slices.Contains(args, "--embed-metadata") && !slices.Contains(args, "--no-embed-chapters")
+		if printed(ChaptersPrefix) != embedsChapters {
+			t.Errorf("%s: chapters print %v, want %v", c.name, printed(ChaptersPrefix), embedsChapters)
+		}
+		if printed(SubsPrefix) != slices.Contains(args, "--embed-subs") {
+			t.Errorf("%s: subtitles print %v", c.name, printed(SubsPrefix))
 		}
 		summary := slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "meta_comment") })
 		if want := !strings.HasPrefix(c.name, "mkv"); summary != want {

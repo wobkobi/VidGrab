@@ -125,6 +125,21 @@ type JobView struct {
 	Format *core.StreamFormat `json:"format"`
 	// Converted is set once a size-limited job has saved a re-encode, null otherwise
 	Converted *Conversion `json:"converted"`
+	// Embedded is what the download puts in the file besides its streams
+	Embedded Embedded `json:"embedded"`
+}
+
+// Embedded lists the subtitles, audio languages and chapters a download embeds, for the
+// popup's details. A null field is not known: not asked for, or yt-dlp hasn't said yet. An
+// empty one means the video had none.
+type Embedded struct {
+	// Subtitles are language names ("English"), as yt-dlp prints them
+	Subtitles []string `json:"subtitles"`
+	// Dubs are the audio tracks' language codes ("en", "es-US"), original first; empty when a
+	// dubbed download found no recorded dub and kept the one track
+	Dubs []string `json:"dubs"`
+	// Chapters is how many chapter markers go in
+	Chapters *int `json:"chapters"`
 }
 
 // Conversion is how a size-limited job re-encoded its download, for the popup's details.
@@ -167,6 +182,8 @@ type job struct {
 	// format and converted are replaced, never changed in place, so a view can share them
 	format    *core.StreamFormat
 	converted *Conversion
+	// embedded's slices and pointer are replaced, never changed in place, like format
+	embedded Embedded
 
 	// Runner bookkeeping, never serialised. running is true from dispatch until the runner
 	// has recorded the outcome; runID numbers each dispatch, and stoppedRun is the run a
@@ -216,6 +233,7 @@ func (j *job) view() JobView {
 		CreatedAt:  j.createdAt,
 		Format:     j.format,
 		Converted:  j.converted,
+		Embedded:   j.embedded,
 	}
 }
 
@@ -1049,7 +1067,11 @@ func (q *JobQueue) run(j *job, runID int) {
 	var sound *core.StreamFormat
 	var dubsCodec string
 	if ffmpeg && j.options.EmbedDubs && j.options.Kind == "video" {
-		dubs, sound, dubsCodec = q.dubbedAudio(j, runID)
+		var langs []string
+		dubs, sound, dubsCodec, langs = q.dubbedAudio(j, runID)
+		q.mu.Lock()
+		j.embedded.Dubs = langs
+		q.mu.Unlock()
 		if q.stopped(j, runID) {
 			q.settle(j, runID, outcome{})
 			return
@@ -1088,19 +1110,21 @@ func (q *JobQueue) run(j *job, runID int) {
 
 // dubbedAudio fetches the video's formats and returns the audio ids for a download that keeps
 // every recorded dub (core.DubbedAudio), with the original track's details for the popup and
-// the codec the MP4 audio fix checks (core.TracksCodec), or nil when it has none or the fetch fails, so the job falls back to its normal single-track
-// download. Like runSized, the fetch gets its own
-// context that a pause, cancel or shutdown ends at once.
-func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat, string) {
+// the codec the MP4 audio fix checks (core.TracksCodec), or nil when it has none or the fetch
+// fails, so the job falls back to its normal single-track download. The last result is the
+// tracks' languages for the popup: empty when the video has no recorded dub, nil when the fetch
+// failed and that isn't known. Like runSized, the fetch gets its own context that a pause,
+// cancel or shutdown ends at once.
+func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat, string, []string) {
 	if q.videoInfo == nil {
-		return nil, nil, ""
+		return nil, nil, "", nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	q.mu.Lock()
 	if j.stoppedRun == runID {
 		q.mu.Unlock()
 		cancel()
-		return nil, nil, ""
+		return nil, nil, "", nil
 	}
 	j.cancelRun = cancel
 	container := j.options.Container
@@ -1116,18 +1140,18 @@ func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat,
 		if ctx.Err() == nil {
 			log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
 		}
-		return nil, nil, ""
+		return nil, nil, "", nil
 	}
 	dubs := core.DubbedAudio(raw, container)
 	if len(dubs) == 0 {
-		return nil, nil, ""
+		return nil, nil, "", []string{}
 	}
 	sound := core.SoundOf(raw, dubs[0])
 	if sound == nil {
-		return nil, nil, ""
+		return nil, nil, "", []string{}
 	}
 	log.Printf("jobs: %s keeps %d audio tracks: %s", j.videoID, len(dubs), strings.Join(dubs, ", "))
-	return dubs, sound, core.TracksCodec(raw, dubs)
+	return dubs, sound, core.TracksCodec(raw, dubs), core.TrackLanguages(raw, dubs)
 }
 
 // fixMP4Audio re-encodes the sound of the MP4 at path to AAC, copying every other stream, for
@@ -1210,6 +1234,12 @@ func (q *JobQueue) download(j *job, runID int, args []string, parser *core.Outpu
 		}
 		if update.Format != nil {
 			j.format = update.Format
+		}
+		if update.Subtitles != nil {
+			j.embedded.Subtitles = update.Subtitles
+		}
+		if update.Chapters != nil {
+			j.embedded.Chapters = update.Chapters
 		}
 		if update.Filepath != "" && showFile {
 			j.filepath = update.Filepath

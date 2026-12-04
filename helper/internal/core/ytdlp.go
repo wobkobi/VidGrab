@@ -28,6 +28,8 @@ const (
 	ChannelPrefix  = "YTDLP_CHANNEL "
 	CodecsPrefix   = "YTDLP_CODECS "
 	FormatPrefix   = "YTDLP_FORMAT "
+	SubsPrefix     = "YTDLP_SUBS "
+	ChaptersPrefix = "YTDLP_CHAPTERS "
 )
 
 // SubtitleLangs is the --sub-langs pattern EmbedSubs uses: every track the uploader added, minus
@@ -390,6 +392,10 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 	case chapters:
 		args = append(args, "--embed-chapters")
 	}
+	if chapters {
+		// The chapter titles, so the popup can say how many went in
+		args = append(args, "--print", "before_dl:"+ChaptersPrefix+"%(chapters.:.title)j")
+	}
 	if langTags {
 		// yt-dlp marks every merged audio track as default, so players could start on any
 		// language; only the first, the original, keeps it
@@ -402,7 +408,10 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 		args = append(args, "--embed-thumbnail")
 	}
 	if opts.EmbedSubs && opts.Kind == "video" && !opts.Clipped() {
-		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs")
+		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs",
+			// The languages fetched, for the popup's details. One object per track, since a plain
+			// ".name" would drop a track without a name and undercount
+			"--print", "before_dl:"+SubsPrefix+"%(requested_subtitles.:.{name,ext})j")
 	}
 	return args
 }
@@ -708,6 +717,46 @@ type Info struct {
 	Qualities  []Quality   `json:"qualities"`
 	EntryCount *int        `json:"entry_count"`
 	Entries    []InfoEntry `json:"entries"`
+	// Extras is what a video has to embed besides its streams; nil for a playlist
+	Extras *Extras `json:"extras,omitempty"`
+}
+
+// Extras lists a video's subtitles, dubs and chapters, so the panel can grey out the boxes
+// that would add nothing.
+type Extras struct {
+	// Subtitles are the uploader's subtitle languages by name, sorted, without live chat
+	Subtitles []string `json:"subtitles"`
+	// Dubs are the audio languages a dubbed download keeps (see DubbedAudio), original
+	// first; empty when there is no recorded dub
+	Dubs []string `json:"dubs"`
+	// Chapters is how many chapters the video has
+	Chapters int `json:"chapters"`
+}
+
+// ExtrasOf reads a video's Extras from raw yt-dlp JSON. Subtitles are what --sub-langs
+// SubtitleLangs fetches: the "subtitles" map, keyed by language code, never the automatic
+// captions. A track without a name shows its code.
+func ExtrasOf(raw map[string]any) *Extras {
+	extras := &Extras{Subtitles: []string{}, Dubs: TrackLanguages(raw, DubbedAudio(raw, "mp4"))}
+	subs, _ := raw["subtitles"].(map[string]any)
+	for code, tracks := range subs {
+		if code == "live_chat" {
+			continue
+		}
+		name := code
+		if list, _ := tracks.([]any); len(list) > 0 {
+			if first, _ := list[0].(map[string]any); first != nil {
+				if n, _ := first["name"].(string); strings.TrimSpace(n) != "" {
+					name = strings.TrimSpace(n)
+				}
+			}
+		}
+		extras.Subtitles = append(extras.Subtitles, name)
+	}
+	slices.Sort(extras.Subtitles)
+	chapters, _ := raw["chapters"].([]any)
+	extras.Chapters = len(chapters)
+	return extras
 }
 
 // truthy reports whether a decoded JSON value is set: false, null, 0, "" and empty arrays or
@@ -817,6 +866,7 @@ func SummariseInfo(raw map[string]any, kind string) Info {
 	if kind == KindVideo {
 		formats, _ := raw["formats"].([]any)
 		summary.Qualities = qualities(formats)
+		summary.Extras = ExtrasOf(raw)
 		return summary
 	}
 
@@ -964,6 +1014,12 @@ type ParseUpdate struct {
 	Filepath   string
 	// Format is the format yt-dlp picked, from the FormatPrefix print; nil on other lines
 	Format *StreamFormat
+	// Subtitles are the subtitle languages being embedded, from the SubsPrefix print: nil on
+	// other lines, empty when the video has none
+	Subtitles []string
+	// Chapters is how many chapters are being embedded, from the ChaptersPrefix print; nil on
+	// other lines
+	Chapters *int
 }
 
 // StreamFormat is the format yt-dlp picked for a download, as the popup's details show it.
@@ -1038,6 +1094,29 @@ func parseStreamFormat(payload string) *StreamFormat {
 		f.SizeApprox = f.Filesize > 0
 	}
 	return f
+}
+
+// textList reads a SubsPrefix or ChaptersPrefix payload as a non-nil slice of names: a JSON
+// list of strings (chapter titles) or of objects with a "name" (subtitle tracks). yt-dlp
+// prints "[]" or "NA" when the video has none, which read as empty. An entry with no name is
+// kept as "Unnamed", so the count stays right.
+func textList(payload string) []string {
+	names := []string{}
+	var list []any
+	if json.Unmarshal([]byte(strings.TrimSpace(payload)), &list) != nil {
+		return names
+	}
+	for _, item := range list {
+		name, _ := item.(string)
+		if track, ok := item.(map[string]any); ok {
+			name, _ = track["name"].(string)
+		}
+		if name = strings.TrimSpace(name); name == "" {
+			name = "Unnamed"
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // HasProgress reports whether the update carries percent, speed or ETA, in which case the job's
@@ -1168,6 +1247,13 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 			return &ParseUpdate{Format: format}
 		}
 		return nil
+	}
+	if strings.HasPrefix(line, SubsPrefix) {
+		return &ParseUpdate{Subtitles: textList(line[len(SubsPrefix):])}
+	}
+	if strings.HasPrefix(line, ChaptersPrefix) {
+		count := len(textList(line[len(ChaptersPrefix):]))
+		return &ParseUpdate{Chapters: &count}
 	}
 	if strings.HasPrefix(line, ChannelPrefix) {
 		if channel := strings.TrimSpace(line[len(ChannelPrefix):]); channel != "" && channel != "NA" {
