@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -162,6 +163,9 @@ var (
 	// Fallback for plain "[download]  45.2% of 12.34MiB at 1.23MiB/s ETA 00:30" lines
 	progressRe    = regexp.MustCompile(`^\[download\]\s+(\d+(?:\.\d+)?)%`)
 	destinationRe = regexp.MustCompile(`^\[download\] Destination: (.+)$`)
+	// --embed-subs fetches each subtitle file before the streams, announcing it with this line
+	// and then a Destination line of its own
+	subtitleRe = regexp.MustCompile(`^\[info\] Writing video subtitles to: (.+)$`)
 	// A resumed merge download prints this instead of a Destination line for a finished stream
 	alreadyDownloadedRe = regexp.MustCompile(`^\[download\] (.+) has already been downloaded`)
 	mergerRe            = regexp.MustCompile(`^\[Merger\] Merging formats into "(.+)"$`)
@@ -278,7 +282,11 @@ func CommonFlags(cookies bool, tools Tools) []string {
 // With ffmpeg the file gets its stream summary and the metadata opts asks for (see
 // MetadataArgs). fragments is the number of
 // DASH/HLS fragments fetched concurrently (1-8).
-func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, ffmpeg bool, tools Tools) []string {
+//
+// dubs, when given, are the audio format ids from DubbedAudio (original first). With ffmpeg
+// they replace the single best audio stream, each kept as its own track, after a video-only
+// stream; if those ids can't be fetched the selector falls back to the normal one.
+func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, ffmpeg bool, tools Tools, dubs ...string) []string {
 	args := downloadPrefix(outDir, outputTemplate(opts), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
 
@@ -303,9 +311,14 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 		if opts.Container == "mp4" {
 			sortKeys = append(sortKeys, "acodec:aac")
 		}
-		if ffmpeg {
+		switch {
+		case ffmpeg && len(dubs) > 0:
+			// "bv", not "bv*": a format that already carries sound would add a stray track
+			args = append(args, "-f", "bv+"+strings.Join(dubs, "+")+"/bv*+ba/b", "--audio-multistreams",
+				"--merge-output-format", opts.Container)
+		case ffmpeg:
 			args = append(args, "-f", "bv*+ba/b", "--merge-output-format", opts.Container)
-		} else {
+		default:
 			args = append(args, "-f", "b")
 		}
 		args = append(args, "-S", strings.Join(sortKeys, ","))
@@ -316,7 +329,7 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 	}
 
 	if ffmpeg {
-		args = append(args, MetadataArgs(opts)...)
+		args = append(args, metadataArgs(opts, opts.Kind == "video" && len(dubs) > 0)...)
 	}
 	return append(args, "--", url)
 }
@@ -324,11 +337,14 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 // MetadataArgs returns the flags that embed what opts asks for. Each is a yt-dlp
 // post-processor that needs ffmpeg, so callers add them only when it is there.
 //
-//   - Stream summary: always written to the comment tag (see summaryTemplate). It goes in
-//     through --embed-metadata, so without Tags every other field that writes is blanked:
-//     an empty meta_ field overrides the real one and yt-dlp skips empty values.
+//   - Stream summary: written to the comment tag (see summaryTemplate), except in an MKV
+//     video (see wantsSummary). It goes in through
+//     --embed-metadata, so without Tags every other field that writes is blanked: an empty
+//     meta_ field overrides the real one and yt-dlp skips empty values.
 //   - Tags: --embed-metadata writes title, channel (as artist), upload date, description and
 //     URL. It would add chapters too, so --no-embed-chapters keeps that a choice of its own.
+//     With neither Tags nor a summary, --embed-metadata is left out and chapters go in
+//     through --embed-chapters alone.
 //   - Chapters: left out of a clip, whose chapter times would still count from the start of
 //     the whole video.
 //   - Thumbnail and subtitles: left out of a size-limited video, whose re-encode keeps only
@@ -336,17 +352,48 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 //     video only, since an audio file has nowhere to show them, and not for a clip, whose
 //     cues would be off by the clip's start. Only the uploader's own tracks are fetched, not
 //     YouTube's automatic captions, a second apart since YouTube answers a burst of subtitle
-//     requests with 429 (which fails the download).
+//     requests with 429 (which fails the download). --embed-subs fetches the tracks itself;
+//     adding --write-subs would tell yt-dlp to keep the .vtt files beside the video.
 func MetadataArgs(opts JobOptions) []string {
-	args := summaryArgs(opts)
-	if !opts.EmbedTags {
-		for _, field := range blankedTags {
-			args = append(args, "--parse-metadata", ":(?P<meta_"+field+">)")
+	return metadataArgs(opts, false)
+}
+
+// metadataArgs is MetadataArgs, plus langTags for a download with several audio tracks:
+// each track's language tag is written by --embed-metadata, so it runs even when nothing
+// else needs it, with the other fields blanked as for a summary without Tags.
+func metadataArgs(opts JobOptions, langTags bool) []string {
+	var args []string
+	chapters := opts.EmbedChapters && !opts.Clipped()
+	summary := wantsSummary(opts)
+	switch {
+	case summary || opts.EmbedTags || langTags:
+		switch {
+		case summary && langTags:
+			args = []string{"--parse-metadata", "before_dl:" + dubsSummaryTemplate + ":(?P<meta_comment>.+)"}
+		case summary:
+			args = summaryArgs(opts)
 		}
+		if !opts.EmbedTags {
+			blank := blankedTags
+			if !summary {
+				// Nothing else fills the comment, which --embed-metadata would set to the URL
+				blank = append(slices.Clone(blankedTags), "comment")
+			}
+			for _, field := range blank {
+				args = append(args, "--parse-metadata", ":(?P<meta_"+field+">)")
+			}
+		}
+		args = append(args, "--embed-metadata")
+		if !chapters {
+			args = append(args, "--no-embed-chapters")
+		}
+	case chapters:
+		args = append(args, "--embed-chapters")
 	}
-	args = append(args, "--embed-metadata")
-	if !opts.EmbedChapters || opts.Clipped() {
-		args = append(args, "--no-embed-chapters")
+	if langTags {
+		// yt-dlp marks every merged audio track as default, so players could start on any
+		// language; only the first, the original, keeps it
+		args = append(args, "--postprocessor-args", "Merger+ffmpeg_o:-disposition:a 0 -disposition:a:0 default")
 	}
 	if opts.SizeLimited() {
 		return args
@@ -355,7 +402,7 @@ func MetadataArgs(opts JobOptions) []string {
 		args = append(args, "--embed-thumbnail")
 	}
 	if opts.EmbedSubs && opts.Kind == "video" && !opts.Clipped() {
-		args = append(args, "--write-subs", "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs")
+		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs")
 	}
 	return args
 }
@@ -411,6 +458,18 @@ func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragment
 // one; the TO regex captures the whole formatted string as meta_comment.
 func summaryArgs(opts JobOptions) []string {
 	return []string{"--parse-metadata", "before_dl:" + summaryTemplate(opts) + ":(?P<meta_comment>.+)"}
+}
+
+// dubsSummaryTemplate is VideoSummaryTemplate for a download with several audio tracks, whose
+// merged acodec yt-dlp leaves as "none": the sound comes from the first audio stream, the
+// original (requested_formats.0 is the video).
+var dubsSummaryTemplate = strings.Replace(VideoSummaryTemplate, "%(acodec|none)s", "%(requested_formats.1.acodec|none)s", 1)
+
+// wantsSummary reports whether the saved file gets the stream summary: every file but an MKV
+// video, whose comment tag is left to --embed-metadata (or empty). A size-limited video is
+// always MP4, whatever Container says, so it keeps the summary.
+func wantsSummary(opts JobOptions) bool {
+	return opts.Kind != "video" || opts.Container != "mkv" || opts.SizeLimited()
 }
 
 // blankedTags are the fields --embed-metadata would write from the video's info, emptied when
@@ -1020,6 +1079,16 @@ type OutputParser struct {
 	streams  int      // Destination or "already downloaded" lines seen
 	existing []string // paths reported as already downloaded
 	tail     []string // last TailLines non-progress lines
+	// Subtitle files announced so far, and whether the current download is one. Counted as
+	// streams they would take the 0-90 and 90-100 slots and pin the bar at 100 before the
+	// video starts, so their Destination and progress lines are skipped.
+	subtitles  map[string]bool
+	inSubtitle bool
+
+	// Sound is the original audio track of a download with several (see SoundOf). yt-dlp
+	// reports a merge of many audio streams with acodec "none", so the format details take
+	// the sound from here instead; nil for a normal download.
+	Sound *StreamFormat
 }
 
 // NewOutputParser returns a parser for a download of expectedStreams files.
@@ -1050,6 +1119,9 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 		return nil
 	}
 	if strings.HasPrefix(line, ProgressPrefix) {
+		if p.inSubtitle {
+			return nil
+		}
 		return p.progressJSON(line[len(ProgressPrefix):])
 	}
 	if m := ffmpegTimeRe.FindStringSubmatch(line); m != nil {
@@ -1089,6 +1161,10 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 	}
 	if strings.HasPrefix(line, FormatPrefix) {
 		if format := parseStreamFormat(line[len(FormatPrefix):]); format != nil {
+			if format.ACodec == "none" && p.Sound != nil {
+				format.ACodec, format.ABR = p.Sound.ACodec, p.Sound.ABR
+				format.ASR, format.AudioChannels = p.Sound.ASR, p.Sound.AudioChannels
+			}
 			return &ParseUpdate{Format: format}
 		}
 		return nil
@@ -1103,8 +1179,18 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 		p.LastError = CleanError(line)
 		return nil
 	}
+	if m := subtitleRe.FindStringSubmatch(line); m != nil {
+		if p.subtitles == nil {
+			p.subtitles = map[string]bool{}
+		}
+		p.subtitles[strings.TrimSpace(m[1])] = true
+		return nil
+	}
 	if m := destinationRe.FindStringSubmatch(line); m != nil {
-		p.addStream(m[1])
+		p.inSubtitle = p.subtitles[strings.TrimSpace(m[1])]
+		if !p.inSubtitle {
+			p.addStream(m[1])
+		}
 		return nil
 	}
 	if m := alreadyDownloadedRe.FindStringSubmatch(line); m != nil {
@@ -1122,7 +1208,7 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 			return &ParseUpdate{Processing: true}
 		}
 	}
-	if m := progressRe.FindStringSubmatch(line); m != nil {
+	if m := progressRe.FindStringSubmatch(line); m != nil && !p.inSubtitle {
 		percent, _ := strconv.ParseFloat(m[1], 64)
 		return &ParseUpdate{Percent: p.overall(percent)}
 	}
@@ -1193,7 +1279,11 @@ func (p *OutputParser) overall(streamPercent float64) *float64 {
 		if index == 0 {
 			overall = streamPercent * 0.9
 		} else {
-			overall = 90 + streamPercent*0.1
+			// The video takes 0-90 and the audio tracks share 90-100 evenly, so a download
+			// with many dubbed tracks keeps moving instead of sitting at 100 after the first
+			audio := float64(p.ExpectedStreams - 1)
+			slot := math.Min(float64(index-1), audio-1)
+			overall = 90 + (slot+streamPercent/100)*10/audio
 		}
 	}
 	rounded, _ := strconv.ParseFloat(strconv.FormatFloat(math.Max(p.Percent, math.Min(overall, 100)), 'f', 1, 64), 64)

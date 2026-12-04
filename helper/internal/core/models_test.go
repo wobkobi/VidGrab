@@ -138,7 +138,7 @@ func TestSettingsApplyAndJSON(t *testing.T) {
 
 func TestJobOptionsJSONAndValidate(t *testing.T) {
 	data, _ := json.Marshal(DefaultJobOptions())
-	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false}` {
+	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false,"embed_dubs":false}` {
 		t.Fatalf("json = %s", data)
 	}
 	if DefaultJobOptions().Validate() != nil {

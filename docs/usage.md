@@ -8,7 +8,7 @@ A split button sits next to Like (on Shorts, in the action bar).
 
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
-- **Otherwise the arrow** opens the panel: a [preset](#presets), Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times and metadata. **Save as default** changes what the main button does.
+- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times, and an **Extras** row holding the [preset](#presets) and [metadata](#metadata). **Save as default** changes what the main button does.
 - **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
 The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
@@ -37,12 +37,12 @@ On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:
 
 ## Presets
 
-The **Preset** at the top of the panel sets the whole download in one go:
+The **Preset**, under **Extras** in the panel, sets the whole download in one go:
 
 | Preset | Download | Embeds |
 |---|---|---|
 | **Standard** | Video, best quality, any codec, MP4 | Nothing extra |
-| **Movie** | Video, best quality, any codec, MKV | Tags, thumbnail, chapters, subtitles |
+| **Movie** | Video, best quality, any codec, MP4 | Tags, thumbnail, chapters, subtitles, dubbed audio |
 | **Music / podcast** | Audio, MP3 320 kbps | Tags, thumbnail, chapters |
 | **Video podcast** | Video, 1080p, H.264, MP4 | Tags, thumbnail, chapters, subtitles |
 | **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
@@ -52,16 +52,17 @@ Changing anything by hand switches it to **Custom**. Standard is what a fresh in
 
 ## Metadata
 
-The panel's **Metadata** section chooses what is embedded in the file besides the video and sound. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
+The boxes under **Extras** in the panel choose what is embedded in the file besides the video and sound. Extras starts closed; its line shows the preset and what will be embedded, such as `Movie · Tags, Cover, Chapters, Subs, Dubs`. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
 
-Every file also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
+Every file except an MKV video also gets a stream summary in its comment tag, which Explorer shows under Properties > Details: `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video, `MP3, 320 kbps, 48000 Hz, 2 ch` for audio, and the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
 
 - **Tags**: title, channel (as artist), upload date, description and video URL.
 - **Thumbnail**: the video's thumbnail as cover art.
 - **Chapters**: the video's chapter markers, when it has them.
 - **Subtitles**: every subtitle language the uploader added. YouTube's automatic captions are not included. YouTube sometimes refuses a burst of subtitle requests, which fails the download; retry it, or untick Subtitles.
+- **Dubbed audio**: every language the uploader had dubbed, each as its own audio track with its language set, the original first and marked as the default. YouTube's AI dubs are left out. A video with no dubs downloads as normal.
 
-Some choices can't apply, so the panel greys them out: a max size skips the thumbnail and subtitles (the re-encode keeps one video and one audio stream), a clip skips chapters and subtitles (their times would count from the start of the whole video), and audio skips subtitles. Every choice needs ffmpeg.
+Some choices can't apply, so the panel greys them out: a max size skips the thumbnail, subtitles and dubbed audio (the re-encode keeps one video and one audio stream), a clip skips chapters and subtitles (their times would count from the start of the whole video), and audio skips subtitles and dubbed audio. Every choice needs ffmpeg.
 
 ## Size limit
 

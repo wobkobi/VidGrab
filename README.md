@@ -2,7 +2,7 @@
 
 YouTube videos, Shorts and playlists, downloaded from Firefox on Windows in one click.
 
-**Version 2.11.0** · [Add-on on AMO](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Helper download](https://github.com/wobkobi/VidGrab/releases/latest) · [Changelog](CHANGELOG.md)
+**Version 2.13.0** · [Add-on on AMO](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Helper download](https://github.com/wobkobi/VidGrab/releases/latest) · [Changelog](CHANGELOG.md)
 
 - **One click**: a download button on watch pages, Shorts, the three-dot menu and playlists.
 - **Video or audio**: pick the quality, codec and MP4 or MKV, or save MP3 or M4A.

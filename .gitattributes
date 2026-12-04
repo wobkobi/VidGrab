@@ -1,0 +1,10 @@
+# Normalise text files to LF in the repository and the working copy, regardless of platform
+# (core.autocrlf would otherwise check them out as CRLF on Windows).
+* text=auto eol=lf
+
+# Binary files - never diff, merge or convert line endings
+*.png binary
+*.ico binary
+*.exe binary
+*.xpi binary
+*.zip binary

@@ -1045,16 +1045,38 @@ func (q *JobQueue) run(j *job, runID int) {
 		q.settle(j, runID, q.runSized(j, runID, tools))
 		return
 	}
+	var dubs []string
+	var sound *core.StreamFormat
+	var dubsCodec string
+	if ffmpeg && j.options.EmbedDubs && j.options.Kind == "video" {
+		dubs, sound, dubsCodec = q.dubbedAudio(j, runID)
+		if q.stopped(j, runID) {
+			q.settle(j, runID, outcome{})
+			return
+		}
+	}
 	q.mu.Lock()
-	args := core.BuildArgs(j.options, j.url, j.outDir, q.cookies, q.fragments, ffmpeg, tools)
+	args := core.BuildArgs(j.options, j.url, j.outDir, q.cookies, q.fragments, ffmpeg, tools, dubs...)
 	q.mu.Unlock()
-	parser := core.NewOutputParser(core.ExpectedStreams(j.options, ffmpeg))
+	streams := core.ExpectedStreams(j.options, ffmpeg)
+	// A clip is one ffmpeg run whatever it holds, so only a full download counts every track
+	if len(dubs) > 0 && !j.options.Clipped() {
+		streams = 1 + len(dubs)
+	}
+	parser := core.NewOutputParser(streams)
+	parser.Sound = sound
 	// Without the video's length only a clip with a set end has a known length
 	parser.ClipSeconds, _ = j.options.ClipLength(0)
 	res := q.download(j, runID, args, parser, true)
+	// yt-dlp reports a merge of several audio tracks as acodec "none", so a dubbed download
+	// checks the codecs it picked: one language with no AAC puts Opus in the MP4
+	acodec, channels := parser.ACodec, parser.AudioChannels
+	if len(dubs) > 0 {
+		acodec, channels = dubsCodec, sound.AudioChannels
+	}
 	if res.errMsg == "" && res.filepath != "" && !q.stopped(j, runID) &&
-		j.options.Kind == "video" && j.options.Container == "mp4" && core.MP4AudioNeedsFix(parser.ACodec) {
-		res = q.fixMP4Audio(j, runID, tools, res.filepath, parser.ACodec, parser.AudioChannels)
+		j.options.Kind == "video" && j.options.Container == "mp4" && core.MP4AudioNeedsFix(acodec) {
+		res = q.fixMP4Audio(j, runID, tools, res.filepath, acodec, channels)
 	}
 	// The after_move print is the path after every post-processor (audio extraction, metadata),
 	// so the rename moves the file as it will stay
@@ -1062,6 +1084,50 @@ func (q *JobQueue) run(j *job, runID int) {
 		res = q.finishDownload(j, runID, res.filepath, parser.PreExisting())
 	}
 	q.settle(j, runID, res)
+}
+
+// dubbedAudio fetches the video's formats and returns the audio ids for a download that keeps
+// every recorded dub (core.DubbedAudio), with the original track's details for the popup and
+// the codec the MP4 audio fix checks (core.TracksCodec), or nil when it has none or the fetch fails, so the job falls back to its normal single-track
+// download. Like runSized, the fetch gets its own
+// context that a pause, cancel or shutdown ends at once.
+func (q *JobQueue) dubbedAudio(j *job, runID int) ([]string, *core.StreamFormat, string) {
+	if q.videoInfo == nil {
+		return nil, nil, ""
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	q.mu.Lock()
+	if j.stoppedRun == runID {
+		q.mu.Unlock()
+		cancel()
+		return nil, nil, ""
+	}
+	j.cancelRun = cancel
+	container := j.options.Container
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		j.cancelRun = nil
+		q.mu.Unlock()
+		cancel()
+	}()
+	raw, err := q.videoInfo(ctx, j.url)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
+		}
+		return nil, nil, ""
+	}
+	dubs := core.DubbedAudio(raw, container)
+	if len(dubs) == 0 {
+		return nil, nil, ""
+	}
+	sound := core.SoundOf(raw, dubs[0])
+	if sound == nil {
+		return nil, nil, ""
+	}
+	log.Printf("jobs: %s keeps %d audio tracks: %s", j.videoID, len(dubs), strings.Join(dubs, ", "))
+	return dubs, sound, core.TracksCodec(raw, dubs)
 }
 
 // fixMP4Audio re-encodes the sound of the MP4 at path to AAC, copying every other stream, for
