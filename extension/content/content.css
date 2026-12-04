@@ -704,6 +704,27 @@ html[dark] .yt-dl-panel {
   cursor: default;
 }
 
+/* "Download the whole playlist" on a video played from a list: a text link, not a third button */
+.yt-dl-link-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--yt-dl-accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.yt-dl-link-btn:hover {
+  text-decoration: underline;
+}
+
+.yt-dl-link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .yt-dl-panel button:focus-visible,
 .yt-dl-panel select:focus-visible,
 .yt-dl-panel input:focus-visible,

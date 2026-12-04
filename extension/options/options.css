@@ -444,6 +444,17 @@ input:focus-visible {
   color: var(--bad);
 }
 
+/* The download folder's path and its Browse button on one line */
+.folder-row {
+  display: flex;
+  gap: 8px;
+  font-weight: normal;
+}
+
+.folder-row .btn {
+  flex: none;
+}
+
 /* A metadata box the type or max size rules out, greyed like the panel's */
 .check.off {
   opacity: 0.55;

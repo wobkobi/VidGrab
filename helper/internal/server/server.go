@@ -37,6 +37,8 @@ const (
 	// ExpandTimeout bounds listing a playlist or channel when queueing it, which can take far
 	// longer than the panel's /info call for a large channel.
 	ExpandTimeout = 120 * time.Second
+	// PickFolderTimeout bounds how long the folder dialog of POST /pick-folder stays open.
+	PickFolderTimeout = 5 * time.Minute
 	// ListEntryTime is the extra time /info allows per playlist or channel entry it lists, on
 	// top of core.InfoTimeout. Listing 201 entries of a 5000-video channel took about 5s (25 ms
 	// each), so 40 ms leaves room for a slow connection; see listTimeout.
@@ -118,6 +120,10 @@ type Config struct {
 	// system.OpenFile and system.Reveal by default.
 	OpenFile func(path string) error
 	Reveal   func(path string) error
+	// PickFolder shows the folder dialog for POST /pick-folder and returns the chosen folder, or
+	// cancelled when the user closed it; system.PickFolder by default. ctx ends when the request
+	// does or PickFolderTimeout passes, and the dialog closes with it.
+	PickFolder func(ctx context.Context) (path string, cancelled bool, err error)
 }
 
 // apiError is an error answered as {"error", "detail"} with the given status.
@@ -217,6 +223,9 @@ type Server struct {
 	stopOnce sync.Once
 	stopped  chan struct{}
 
+	// picking is set while a folder dialog is open, so a second POST /pick-folder gets 409
+	picking atomic.Bool
+
 	// life ends when serve returns; background work started by requests (the installed
 	// version read) runs under it rather than under the request's context
 	life    context.Context
@@ -250,6 +259,9 @@ func New(cfg Config) *Server {
 	}
 	if s.cfg.Reveal == nil {
 		s.cfg.Reveal = system.Reveal
+	}
+	if s.cfg.PickFolder == nil {
+		s.cfg.PickFolder = system.PickFolder
 	}
 	current := s.settings.get()
 	s.queue = NewJobQueue(QueueConfig{
@@ -699,6 +711,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /jobs/{id}", handlerFunc(s.handleRemoveJob))
 	mux.Handle("POST /jobs/{id}/{action}", handlerFunc(s.handleJobAction))
 	mux.Handle("PUT /settings", handlerFunc(s.handlePutSettings))
+	mux.Handle("POST /pick-folder", handlerFunc(s.handlePickFolder))
 	mux.Handle("POST /update", handlerFunc(s.handleUpdate))
 	mux.Handle("POST /setup", handlerFunc(s.handleSetup))
 	mux.Handle("POST /shutdown", handlerFunc(s.handleShutdown))
@@ -742,8 +755,13 @@ type healthBody struct {
 	// SetupRetry tells the add-on POST /setup exists, so it can offer to retry a failed setup
 	SetupRetry bool `json:"setup_retry"`
 	// RemoveJob tells the add-on DELETE /jobs/{id} exists, so it can show a row's remove button
-	RemoveJob bool   `json:"remove_job"`
-	Proof     string `json:"proof,omitempty"`
+	RemoveJob bool `json:"remove_job"`
+	// FileHandling tells the add-on jobs take file_exists, number_prefix and download_dir and
+	// POST /jobs/{id}/resolve exists, so it can show those settings
+	FileHandling bool `json:"file_handling"`
+	// PickFolder tells the add-on POST /pick-folder exists, so it can show the Browse button
+	PickFolder bool   `json:"pick_folder"`
+	Proof      string `json:"proof,omitempty"`
 }
 
 func (s *Server) handleHealth(r *http.Request) (int, any, error) {
@@ -774,6 +792,8 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 		Tools:           s.cfg.Tools.Status(),
 		SetupRetry:      true,
 		RemoveJob:       true,
+		FileHandling:    true,
+		PickFolder:      true,
 	}
 	if s.cfg.Token != "" && nonce != "" {
 		body.Proof = auth.Proof(s.cfg.Token, nonce)
@@ -907,6 +927,9 @@ func (s *Server) handleJobAction(r *http.Request) (int, any, error) {
 		}
 		return http.StatusOK, map[string]any{"job": job}, nil
 	}
+	if action == "resolve" {
+		return s.resolveJob(r, id)
+	}
 	if action != "open" && action != "reveal" {
 		return 0, nil, newAPIError(http.StatusNotFound, "Unknown action", "")
 	}
@@ -926,6 +949,51 @@ func (s *Server) handleJobAction(r *http.Request) (int, any, error) {
 		return 0, nil, err
 	}
 	return http.StatusOK, map[string]any{"job": job}, nil
+}
+
+// resolveJob answers POST /jobs/{id}/resolve: the decision for a job waiting because its file
+// already exists, {"action": "replace"|"skip"|"keep"}.
+func (s *Server) resolveJob(r *http.Request, id string) (int, any, error) {
+	data, err := readBody(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	action, err := core.DecodeResolveRequest(data)
+	if err != nil {
+		return 0, nil, decodeError(err)
+	}
+	job, err := s.queue.Resolve(id, action)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"job": job}, nil
+}
+
+// handlePickFolder shows the folder dialog and answers {"path": ...}, or {"cancelled": true}
+// when the user closed it, it timed out or the helper is stopping. Only one dialog is open at a time; another request
+// meanwhile gets 409.
+func (s *Server) handlePickFolder(r *http.Request) (int, any, error) {
+	if !s.picking.CompareAndSwap(false, true) {
+		return 0, nil, newAPIError(http.StatusConflict, "A folder window is already open", "")
+	}
+	defer s.picking.Store(false)
+	ctx, cancel := context.WithTimeout(r.Context(), PickFolderTimeout)
+	defer cancel()
+	// A shutdown or restart closes the window too: serve ends s.life before it waits for
+	// requests to finish, so PowerShell never holds the helper open
+	defer context.AfterFunc(s.life, cancel)()
+	path, cancelled, err := s.cfg.PickFolder(ctx)
+	switch {
+	case ctx.Err() != nil:
+		log.Printf("server: the folder window was closed: %v", ctx.Err())
+		return http.StatusOK, map[string]any{"cancelled": true}, nil
+	case err != nil:
+		log.Printf("server: could not show the folder window: %v", err)
+		return 0, nil, newAPIError(http.StatusInternalServerError, "Could not open the folder window", err.Error())
+	case cancelled || path == "":
+		return http.StatusOK, map[string]any{"cancelled": true}, nil
+	}
+	return http.StatusOK, map[string]any{"path": path}, nil
 }
 
 func (s *Server) handlePutSettings(r *http.Request) (int, any, error) {
@@ -1116,9 +1184,10 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, idleTimeout t
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	if idleTimeout > 0 {
 		// First-run setup counts as busy: the installer starts the server before any add-on
-		// talks to it, and a slow connection can take longer than the timeout to fetch the tools
+		// talks to it, and a slow connection can take longer than the timeout to fetch the tools.
+		// So does an open folder window, which can stay up as long as the timeout.
 		busy := func() bool {
-			return s.queue.Busy() || s.cfg.Tools.Status().State == system.ToolsInstalling
+			return s.queue.Busy() || s.cfg.Tools.Status().State == system.ToolsInstalling || s.picking.Load()
 		}
 		go watchIdle(ctx, idleTimeout, s.idleFor, busy, s.stop)
 	}

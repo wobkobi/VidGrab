@@ -9,7 +9,8 @@ YTDL.api = (function () {
   const TOKEN_HEADER = "X-YTDL-Token";
   // Creating jobs for a playlist lists its entries first, which the backend allows 120s
   // for. The update downloads a new yt-dlp build, so it gets over five minutes on a slow link.
-  const TIMEOUTS = {health: 2000, info: 25000, jobs: 5000, create: 130000, update: 320000};
+  // The folder window stays open until the user picks, up to the backend's five minutes.
+  const TIMEOUTS = {health: 2000, info: 25000, jobs: 5000, create: 130000, update: 320000, pickFolder: 310000};
   // The backend gives a playlist listing 40 ms more per entry it lists (its
   // ListEntryTime), so the wait here grows by the same amount
   const INFO_MS_PER_ENTRY = 40;
@@ -167,6 +168,10 @@ YTDL.api = (function () {
     listJobs: () => request("GET", "/jobs", {timeout: TIMEOUTS.jobs}),
     jobAction: (id, action) =>
       request("POST", `/jobs/${encodeURIComponent(id)}/${action}`, {timeout: TIMEOUTS.jobs}),
+    // Answers a job waiting because its file exists: "replace", "skip" or "keep"; only helpers
+    // whose /health has file_handling know it
+    resolveJob: (id, action) =>
+      request("POST", `/jobs/${encodeURIComponent(id)}/resolve`, {body: {action}, timeout: TIMEOUTS.jobs}),
     // Forgets one finished job; only helpers whose /health has remove_job know it
     removeJob: (id) => request("DELETE", `/jobs/${encodeURIComponent(id)}`, {timeout: TIMEOUTS.jobs}),
     // failed: also clear downloads with a failed job. A helper before 2.10.0 ignores it and
@@ -177,6 +182,9 @@ YTDL.api = (function () {
     update: () => request("POST", "/update", {timeout: TIMEOUTS.update}),
     // Restarts a failed yt-dlp/ffmpeg setup; only helpers whose /health has setup_retry know it
     retrySetup: () => request("POST", "/setup", {timeout: TIMEOUTS.jobs}),
+    // Shows the helper's folder window; answers {path} or {cancelled: true}. Only helpers whose
+    // /health has pick_folder know it
+    pickFolder: () => request("POST", "/pick-folder", {timeout: TIMEOUTS.pickFolder}),
   };
 })();
 

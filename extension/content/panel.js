@@ -85,9 +85,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
    * Build the panel DOM once per open.
    * @param {"video"|"list"} mode - Single video or playlist.
    * @param {string} heading - Initial heading.
+   * @param {string|null} listUrl - Playlist the video is played from, for the whole-playlist link.
    * @returns {object} Element references.
    */
-  function buildPanel(mode, heading) {
+  function buildPanel(mode, heading, listUrl) {
     const titleId = `yt-dl-panel-title-${++idCounter}`;
     const ui = {};
 
@@ -253,6 +254,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       ]);
     }
 
+    if (mode === "video" && listUrl) {
+      ui.wholeList = el("button", { className: "yt-dl-link-btn", type: "button", text: "Download the whole playlist" });
+    }
+
     ui.saveBtn = el("button", { className: "yt-dl-btn yt-dl-btn-secondary", type: "button", text: "Save as default" });
     ui.downloadBtn = el("button", { className: "yt-dl-btn yt-dl-btn-primary", type: "button", text: "Download" });
 
@@ -269,6 +274,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
         ui.extras,
         ui.ffmpegHint,
         ui.listSection || null,
+        ui.wholeList || null,
         el("div", { className: "yt-dl-panel-footer" }, [ui.saveBtn, ui.downloadBtn]),
       ],
     );
@@ -410,6 +416,7 @@ ${detail}`);
       ui.clipEndNow.hidden = !playing;
     }
     ui.saveBtn.disabled = state.busy || !sizeOk;
+    if (ui.wholeList) ui.wholeList.disabled = state.busy;
     ui.downloadBtn.disabled = state.busy || !allowed(options) || !rangeValid() || !sizeOk || !clipOk;
 
     if (state.mode === "list") {
@@ -974,6 +981,7 @@ ${detail}`);
       if (event.key === "Enter") download();
     });
     ui.downloadBtn.addEventListener("click", download);
+    if (ui.wholeList) ui.wholeList.addEventListener("click", openWholeList);
     ui.saveBtn.addEventListener("click", saveDefault);
     ui.root.addEventListener("keydown", isolateKeys);
     ui.root.addEventListener("keyup", isolateKeys);
@@ -1005,6 +1013,18 @@ ${detail}`);
         if (event.key === "Enter") download();
       });
     }
+  }
+
+  /**
+   * Swap the video panel for the list panel of the playlist the video is played from, on the
+   * same button, as the playlist page's own button opens it. The video's choices are
+   * remembered by close() as usual.
+   */
+  function openWholeList() {
+    if (!state || state.busy || !state.listUrl) return;
+    const { anchor, listUrl, onClose } = state;
+    close();
+    open({ anchor, url: listUrl, mode: "list", heading: "Download playlist", onClose });
   }
 
   /**
@@ -1085,6 +1105,8 @@ ${detail}`);
    * @param {string} opts.url - Canonical URL to download.
    * @param {"video"|"list"} [opts.mode] - Single video or playlist list.
    * @param {string} [opts.heading] - Heading shown until /info supplies the title.
+   * @param {string|null} [opts.listUrl] - For a video played from a playlist, that playlist's URL:
+   *   the panel then offers to download the whole playlist instead.
    * @param {() => void} [opts.onClose] - Called after the panel closes.
    */
   function open(opts) {
@@ -1098,12 +1120,14 @@ ${detail}`);
     // On the video's own watch page or Short the title is already on screen, so the panel
     // keeps its one-line heading; from a card's menu elsewhere it names the video
     const ownPage = mode === "video" && Boolean(content.page.videoId) && content.videoIdFromUrl(opts.url) === content.page.videoId;
-    const ui = buildPanel(mode, opts.heading || (mode === "list" ? "Download list" : "Download video"));
+    const listUrl = mode === "video" ? opts.listUrl || null : null;
+    const ui = buildPanel(mode, opts.heading || (mode === "list" ? "Download list" : "Download video"), listUrl);
     state = {
       token: ++idCounter,
       ui,
       mode,
       url: opts.url,
+      listUrl,
       anchor: opts.anchor,
       // "below" or "above" the anchor; null until position() picks it
       side: null,

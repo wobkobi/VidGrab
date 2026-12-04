@@ -15,12 +15,22 @@ const ACTION_LABELS = {
   retry: "Retry",
   open: "Open",
   reveal: "Show in folder",
+  replace: "Replace",
+  skip: "Skip",
+  keep: "Keep both",
+};
+// Hover text for the decisions on a job waiting because its file already exists
+const DECISION_TIPS = {
+  replace: "Download it and replace the file that's there",
+  skip: "Keep the file that's there and don't download",
+  keep: "Download it and save it beside the file that's there, as a numbered copy",
 };
 const ACTIONS_BY_STATUS = {
   queued: ["cancel"],
   downloading: ["pause", "cancel"],
   processing: ["cancel"],
   paused: ["resume", "cancel"],
+  waiting: ["replace", "skip", "keep", "cancel"],
   complete: ["open", "reveal"],
   error: ["retry"],
   cancelled: ["retry"],
@@ -157,9 +167,10 @@ function metaText(job) {
       return job.kind === "audio" ? "Converting audio..." : "Merging video and audio...";
     case "paused":
       return `${label} at ${format.percent(job.percent)}`;
-    // The title and full bar already say it finished; the filename is on the Open button's tooltip
+    // The title and full bar already say it finished; the filename is on the Open button's
+    // tooltip. A skipped one says why nothing downloaded.
     case "complete":
-      return "";
+      return job.skipped === true ? "Already downloaded" : "";
     case "error":
       return shortError(job.error);
     default:
@@ -170,7 +181,8 @@ function metaText(job) {
 /**
  * Run a job action through the background and report failures.
  * @param {string} id - Job id.
- * @param {string} action - pause|resume|cancel|retry|open|reveal|remove.
+ * @param {string} action - pause|resume|cancel|retry|open|reveal|remove, or replace|skip|keep
+ *   for a job waiting because its file exists.
  * @param {HTMLButtonElement} button - Button to disable while the request runs.
  */
 async function runAction(id, action, button) {
@@ -387,6 +399,9 @@ function detailLines(job) {
   // A fallback the helper took instead of failing; older helpers never send one
   if (typeof job.warning === "string" && job.warning) lines.push(["Note", job.warning]);
   // Plain lines, not tooltips, so the name and yt-dlp's raw error can be selected and copied
+  if (job.status === "waiting" && typeof job.existing === "string" && job.existing) {
+    lines.push(["Already there", job.existing.split(/[\\/]/).pop()]);
+  }
   if (job.status === "complete" && job.filename) lines.push(["Saved as", job.filename]);
   const raw = job.status === "error" && typeof job.detail === "string" ? job.detail.trim() : "";
   if (raw && raw !== metaText(job)) lines.push(["Error", raw]);
@@ -545,6 +560,7 @@ function updateRow(row, job) {
   if (row.expanded) renderDetails(row, job);
   row.tag.textContent = formatTag(job.options);
   row.el.dataset.status = job.status;
+  row.el.toggleAttribute("data-skipped", job.status === "complete" && job.skipped === true);
   const pct = job.status === "complete" ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));
   row.fill.style.width = `${pct}%`;
   const meta = metaText(job);
@@ -559,6 +575,7 @@ function updateRow(row, job) {
     const button = el("button", "btn", ACTION_LABELS[action]);
     button.type = "button";
     if (action === "open" && job.filename) button.title = `Open ${job.filename}`;
+    if (DECISION_TIPS[action]) button.title = DECISION_TIPS[action];
     button.addEventListener("click", () => runAction(job.id, action, button));
     row.actions.append(button);
   }
@@ -644,8 +661,8 @@ function pausable(job) {
 }
 
 /**
- * Run one action on several jobs of a group, for Pause all, Resume all, Cancel all and Retry
- * failed.
+ * Run one action on several jobs of a group, for Pause all, Resume all, Cancel all, Retry
+ * failed and the decisions for every waiting item (Replace all, Skip all, Keep all).
  * @param {Array<object>} jobs - Jobs to act on.
  * @param {string} action - Job action.
  * @param {HTMLButtonElement} button - Button to disable while the requests run.
@@ -684,6 +701,7 @@ function updateGroup(block, entry) {
   // Both kinds of stopped item are what Retry restarts
   const failed = jobs.filter((job) => job.status === "error" || job.status === "cancelled");
   const active = jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status));
+  const waiting = jobs.filter((job) => job.status === "waiting");
   const running = jobs.some((job) => job.status === "downloading" || job.status === "processing");
   const tags = new Set(jobs.map((job) => formatTag(job.options)));
 
@@ -694,6 +712,7 @@ function updateGroup(block, entry) {
   parts.push(`${done.length} of ${jobs.length} done`);
   if (errored) parts.push(`${errored} failed`);
   if (cancelled) parts.push(`${cancelled} cancelled`);
+  if (waiting.length) parts.push(`${waiting.length} already exist${waiting.length === 1 ? "s" : ""}`);
   block.sub.textContent = parts.join(" · ");
   block.el.classList.toggle("same-tag", tags.size === 1);
 
@@ -707,6 +726,7 @@ function updateGroup(block, entry) {
   block.fill.style.width = `${total / jobs.length}%`;
   let state = "active";
   if (!active.length) state = errored ? "error" : cancelled ? "cancelled" : "complete";
+  else if (!running && waiting.length) state = "waiting";
   else if (!running && active.every((job) => job.status === "paused" || job.status === "queued") && active.some((job) => job.status === "paused")) state = "paused";
   block.el.dataset.status = state;
 
@@ -718,6 +738,7 @@ function updateGroup(block, entry) {
   // clicks read block.jobs, so they act on the latest state
   block.jobs = jobs;
   const labels = [];
+  if (waiting.length) labels.push("replace", "skip", "keep");
   if (jobs.some(pausable)) labels.push("pause");
   if (jobs.some((job) => job.status === "paused")) labels.push("resume");
   if (active.length) labels.push("cancel");
@@ -734,16 +755,27 @@ function updateGroup(block, entry) {
 /**
  * Build one group-wide action button.
  * @param {object} block - Group block from {@link getBlock}.
- * @param {"pause"|"resume"|"cancel"|"retry"|"reveal"} action - Pause every downloading or
- *   queued item, resume every paused one, cancel every active one, retry every failed or
- *   cancelled one, or show the group's folder (through its first finished file).
+ * @param {"pause"|"resume"|"cancel"|"retry"|"reveal"|"replace"|"skip"|"keep"} action - Pause
+ *   every downloading or queued item, resume every paused one, cancel every active one, retry
+ *   every failed or cancelled one, show the group's folder (through its first finished file), or
+ *   make one decision for every item waiting because its file exists.
  * @param {string} retryLabel - Label for the retry button: Retry failed, Retry cancelled or Retry all.
  * @returns {HTMLButtonElement} The button.
  */
 function groupButton(block, action, retryLabel) {
-  const label = {pause: "Pause all", resume: "Resume all", cancel: "Cancel all", retry: retryLabel, reveal: "Show folder"}[action];
-  const button = el("button", "btn", label);
+  const labels = {
+    pause: "Pause all",
+    resume: "Resume all",
+    cancel: "Cancel all",
+    retry: retryLabel,
+    reveal: "Show folder",
+    replace: "Replace all",
+    skip: "Skip all",
+    keep: "Keep all",
+  };
+  const button = el("button", "btn", labels[action]);
   button.type = "button";
+  if (DECISION_TIPS[action]) button.title = `For every video whose file is already there: ${DECISION_TIPS[action].toLowerCase()}`;
   button.addEventListener("click", () => {
     const jobs = block.jobs || [];
     if (action === "reveal") {
@@ -753,6 +785,8 @@ function groupButton(block, action, retryLabel) {
       runGroupAction(jobs.filter(pausable), "pause", button);
     } else if (action === "resume") {
       runGroupAction(jobs.filter((job) => job.status === "paused"), "resume", button);
+    } else if (DECISION_TIPS[action]) {
+      runGroupAction(jobs.filter((job) => job.status === "waiting"), action, button);
     } else if (action === "cancel") {
       runGroupAction(jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status)), "cancel", button);
     } else {

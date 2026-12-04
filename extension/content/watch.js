@@ -177,6 +177,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
             return { text: "Finishing", tone: "active", progress: 100, action: "none", title: `Finishing ${name} (merging and tidying up)` };
           case "paused":
             return { text: "Paused", tone: "paused", progress: Number(job.percent) || 0, action: "resume", title: "Click to resume" };
+          // The decision needs the popup's three buttons, so the button only points there
+          case "waiting":
+            return { text: "Exists", tone: "paused", progress: null, action: "none", title: `${name} is already in the folder - choose Replace, Skip or Keep both in the VidGrab popup` };
           // yt-dlp errors run long ("unable to download video data: HTTP Error 403: ..."), so
           // the button says what to do and the tooltip and popup carry the message
           case "error":
@@ -345,7 +348,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
         return;
       }
       if (!url) return;
-      content.panel.open({ anchor: arrow, url, mode: "video" });
+      // A watch page played from a playlist offers the whole list too (Shorts never carry one)
+      const page = content.page;
+      const listUrl = page.type === "watch" && page.videoId === videoId ? page.listUrl : null;
+      content.panel.open({ anchor: arrow, url, mode: "video", listUrl });
     });
 
     const offJobs = content.on("jobs", () => {

@@ -20,9 +20,17 @@ const INFO_CACHE_MAX = 50;
 const TOKEN_RETRY_MS = 10000;
 const NOTIFICATION_PREFIX = "ytdl-job:";
 const GROUP_NOTIFICATION_PREFIX = "ytdl-group:";
+const WAIT_NOTIFICATION_PREFIX = "ytdl-wait:";
+// One id for the link menu's replies, so a second click replaces the last one
+const QUICK_NOTIFICATION_ID = "ytdl-quick";
+const LINK_MENU_ID = "download-link";
+// Links the link menu item shows on; playlist pages don't match, and videoLink checks the rest
+const VIDEO_LINK_PATTERNS = ["*://*.youtube.com/watch*", "*://youtu.be/*", "*://*.youtube.com/shorts/*", "*://*.youtube.com/live/*", "*://*.youtube.com/embed/*"];
 const NO_TOKEN_ERROR = "Could not get the backend key from the VidGrab helper. Run the helper once and restart Firefox.";
 const FOREIGN_ERROR = "Another program is using the helper's port and is not the VidGrab helper.";
-const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal", "remove"]);
+const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal", "remove", "replace", "skip", "keep"]);
+// The decisions for a job waiting because its file already exists (POST /jobs/{id}/resolve)
+const RESOLVE_ACTIONS = new Set(["replace", "skip", "keep"]);
 const ACTIVE = new Set(constants.ACTIVE_STATUSES);
 
 // `code` names a known failure the UI handles specially (constants.HELPER_MISSING), with
@@ -331,10 +339,35 @@ function notifyGroup(group) {
 }
 
 /**
+ * Raise a notification that downloads are waiting because their files already exist. The
+ * decision itself is made in the popup.
+ * @param {string} id - Notification id: {@link WAIT_NOTIFICATION_PREFIX} and the job or group id.
+ * @param {string} name - The video's or playlist's title.
+ * @param {number} count - How many of its downloads are waiting.
+ */
+function notifyWaiting(id, name, count) {
+  if (!settings.notifications) return;
+  console.info(`[yt-dl] Notifying ${count} waiting for ${id}`);
+  const what = count > 1 ? `${count} files are already in the folder.` : "The file is already in the folder.";
+  browser.notifications
+    .create(WAIT_NOTIFICATION_PREFIX + id, {
+      type: "basic",
+      iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+      title: count > 1 ? "Files need a decision" : "A file needs a decision",
+      message: `${name}\n${what} Open VidGrab to replace, skip or keep both.`,
+    })
+    .catch((err) => console.warn("[yt-dl] Notification failed:", err));
+}
+
+/**
  * Notify on transitions into complete or error since the previous poll, including jobs
  * that appeared and finished between two polls. Single videos notify per job; a playlist
  * group notifies once, when its last active item finishes, so a long list does
  * not flood the notification centre.
+ *
+ * A job that starts waiting for a decision about an existing file notifies too. A playlist
+ * group raises one such notification for each batch: none while it already had a waiting job
+ * at the previous poll, so items stopping one after another don't each raise their own.
  * @param {Array<object>} jobs - Jobs from the current poll.
  */
 function handleTransitions(jobs) {
@@ -345,20 +378,27 @@ function handleTransitions(jobs) {
       if (ACTIVE.has(job.status)) notified.delete(job.id);
       const prev = lastStatuses.get(job.id);
       const finishedNow = prev !== job.status && (job.status === "complete" || job.status === "error");
+      const waitingNow = prev !== "waiting" && job.status === "waiting";
       if (!job.group_id) {
         if (finishedNow) notifyJob(job);
+        if (waitingNow) notifyWaiting(job.id, job.title || job.url, 1);
         continue;
       }
       let group = groups.get(job.group_id);
       if (!group) {
-        group = {id: job.group_id, title: job.group_title || "Playlist", jobs: [], finishedNow: false};
+        group = {id: job.group_id, title: job.group_title || "Playlist", jobs: [], finishedNow: false, waitingNow: false, waitedBefore: false};
         groups.set(job.group_id, group);
       }
       group.jobs.push(job);
       if (finishedNow) group.finishedNow = true;
+      if (waitingNow) group.waitingNow = true;
+      if (prev === "waiting") group.waitedBefore = true;
     }
     for (const group of groups.values()) {
       if (group.finishedNow && activeCount(group.jobs) === 0) notifyGroup(group);
+      if (group.waitingNow && !group.waitedBefore) {
+        notifyWaiting(group.id, group.title, group.jobs.filter((job) => job.status === "waiting").length);
+      }
     }
   }
   lastStatuses = next;
@@ -569,7 +609,10 @@ const HANDLERS = {
       return {ok: false, error: "Missing download options", status: 400};
     }
     const items = isText(message.items) ? message.items : undefined;
-    const res = await withBackend(() => api.createJobs(message.url, message.options, items));
+    // What to do about an existing file, the number prefix and the folder are options-page
+    // settings, so they go with every download whichever page started it
+    const options = {...message.options, ...constants.fileOptions(settings)};
+    const res = await withBackend(() => api.createJobs(message.url, options, items));
     if (!res.ok) return res;
     poll();
     const data = {jobs: (res.data && res.data.jobs) || []};
@@ -586,9 +629,11 @@ const HANDLERS = {
     if (!JOB_ACTIONS.has(message.action)) return {ok: false, error: "Unknown action", status: 400};
     if (message.action === "open" || message.action === "reveal") await allowForeground();
     // Remove is DELETE /jobs/{id}, which answers without a job since it is gone
-    const res = await withBackend(() =>
-      message.action === "remove" ? api.removeJob(message.id) : api.jobAction(message.id, message.action),
-    );
+    const res = await withBackend(() => {
+      if (message.action === "remove") return api.removeJob(message.id);
+      if (RESOLVE_ACTIONS.has(message.action)) return api.resolveJob(message.id, message.action);
+      return api.jobAction(message.id, message.action);
+    });
     if (!res.ok) return res;
     poll();
     return {ok: true, data: {job: res.data && res.data.job}};
@@ -620,6 +665,12 @@ const HANDLERS = {
     return res;
   },
 
+  async pickFolder() {
+    // The folder window is the helper's, so it needs the same right to come to the front
+    await allowForeground();
+    return withBackend(() => api.pickFolder());
+  },
+
   async settingsChanged() {
     const listLimit = settings.list_limit;
     await loadSettings();
@@ -630,6 +681,136 @@ const HANDLERS = {
     return {ok: true, data: {pushed}};
   },
 };
+
+// Link menu: one-click downloads started outside a YouTube page's buttons, so a notification is
+// their only reply
+
+// Whether the last quick reply was about the helper, so clicking it opens the download page
+let quickNeedsHelper = false;
+// Canonical URLs of quick downloads still starting, so a second click while the helper starts
+// (up to START_TIMEOUT_MS) doesn't queue the same video twice
+const quickPending = new Set();
+
+/**
+ * Show the reply to the link menu, replacing the previous one. Shown whatever the notifications
+ * setting says: it answers a click that has no other feedback, where the setting is about
+ * downloads finishing.
+ * @param {string} title - Notification title.
+ * @param {string} message - Notification text.
+ * @param {boolean} [helperLink] - Clicking it opens the helper's download page.
+ */
+function notifyQuick(title, message, helperLink = false) {
+  quickNeedsHelper = helperLink && Boolean(constants.HELPER_URL);
+  browser.notifications
+    .create(QUICK_NOTIFICATION_ID, {
+      type: "basic",
+      iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+      title,
+      message: quickNeedsHelper ? `${message}\nClick to open the download page.` : message,
+    })
+    .catch((err) => console.warn("[yt-dl] Notification failed:", err));
+}
+
+/**
+ * Pick a title out of a link's text. A YouTube thumbnail's link text is mostly overlays such as
+ * "12:34" or "Now playing", so the longest line wins, and lines that are only a duration or
+ * only the link's own address are left out.
+ * @param {unknown} text - The link text from the menu click.
+ * @returns {string} The likely title, or "" when nothing fits.
+ */
+function linkTitle(text) {
+  if (typeof text !== "string") return "";
+  const lines = text
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^[\d:.\s]+$/.test(line) && !/^(https?:\/\/|www\.|youtu\.be\/|youtube\.com\/)/i.test(line));
+  return lines.reduce((best, line) => (line.length > best.length ? line : best), "").slice(0, 120);
+}
+
+/**
+ * Download one video with the saved defaults, through the same path as the watch page's button:
+ * {@link HANDLERS}.createJobs adds the file settings and starts the backend when needed. The
+ * helper is checked first so a missing or outdated one gets its own short explanation.
+ * @param {unknown} href - The tab's URL or the clicked link.
+ * @param {string} name - Title to show while the helper hasn't fetched the real one.
+ * @param {string} notVideo - Explanation when href isn't a single YouTube video.
+ * @returns {Promise<void>} Resolves once the reply has been shown.
+ */
+async function quickDownload(href, name, notVideo) {
+  const link = constants.videoLink(href);
+  if (!link) {
+    notifyQuick("Not a YouTube video", notVideo);
+    return;
+  }
+  if (quickPending.has(link.url)) return;
+  quickPending.add(link.url);
+  try {
+    await startQuick(link, name);
+  } finally {
+    quickPending.delete(link.url);
+  }
+}
+
+/**
+ * Body of {@link quickDownload}, once the link is known to be a video.
+ * @param {{videoId: string, url: string}} link - The video, from videoLink.
+ * @param {string} name - Title to show while the helper hasn't fetched the real one.
+ * @returns {Promise<void>} Resolves once the reply has been shown.
+ */
+async function startQuick(link, name) {
+  // Defaults saved from a panel go straight to storage, so read them fresh
+  await loadSettings();
+  // Starting can take a while; the result replaces this, since it shares the id
+  if (!state.backend.reachable) notifyQuick("VidGrab", "Starting the VidGrab helper...");
+  const backend = state.backend.reachable ? backendSnapshot() : await ensureBackend();
+  if (!backend.reachable) {
+    if (backend.code === constants.HELPER_MISSING) {
+      notifyQuick(backend.error || constants.HELPER_MISSING_ERROR, `${backend.detail || constants.HELPER_MISSING_DETAIL}.`, true);
+    } else {
+      notifyQuick("Could not download", backend.error || api.NOT_RUNNING);
+    }
+    return;
+  }
+  // A helper this old may not take the file settings, so it isn't trusted with a download no one is watching
+  const version = backend.health && backend.health.version;
+  if (constants.helperOutdated(version)) {
+    notifyQuick(`Helper out of date (v${version})`, `Download helper ${constants.MIN_HELPER_VERSION} or newer and run it once.`, true);
+    return;
+  }
+  const res = await HANDLERS.createJobs({url: link.url, options: constants.sendableOptions(settings.defaults)});
+  if (!res.ok) {
+    if (res.code === constants.HELPER_MISSING) notifyQuick(res.error, `${res.detail || constants.HELPER_MISSING_DETAIL}.`, true);
+    else notifyQuick("Could not download", res.error || "The helper refused the download.");
+    return;
+  }
+  const job = res.data.jobs[0];
+  notifyQuick("VidGrab", `Downloading ${(job && job.title) || name || "video"}`);
+}
+
+/**
+ * Run {@link quickDownload}, turning an unexpected failure into its notification.
+ * @param {unknown} href - The tab's URL or the clicked link.
+ * @param {string} name - Title to show while the helper hasn't fetched the real one.
+ * @param {string} notVideo - Explanation when href isn't a single YouTube video.
+ */
+function startQuickDownload(href, name, notVideo) {
+  quickDownload(href, name, notVideo).catch((err) => {
+    console.error("[yt-dl] Quick download failed:", err);
+    notifyQuick("Could not download", (err && err.message) || "Unexpected error");
+  });
+}
+
+browser.menus.create(
+  {id: LINK_MENU_ID, title: "Download with VidGrab", contexts: ["link"], targetUrlPatterns: VIDEO_LINK_PATTERNS},
+  () => {
+    if (browser.runtime.lastError) console.warn("[yt-dl] Could not add the link menu item:", browser.runtime.lastError.message);
+  },
+);
+
+browser.menus.onClicked.addListener((info) => {
+  if (info.menuItemId !== LINK_MENU_ID) return;
+  startQuickDownload(info.linkUrl, linkTitle(info.linkText), "That link isn't a single YouTube video.");
+});
 
 browser.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== "string" || !Object.hasOwn(HANDLERS, message.type)) return undefined;
@@ -647,6 +828,16 @@ browser.notifications.onClicked.addListener((notificationId) => {
   } else if (notificationId.startsWith(GROUP_NOTIFICATION_PREFIX)) {
     const groupId = notificationId.slice(GROUP_NOTIFICATION_PREFIX.length);
     job = state.jobs.find((item) => item.group_id === groupId && item.status === "complete");
+  } else if (notificationId === QUICK_NOTIFICATION_ID) {
+    browser.notifications.clear(notificationId);
+    if (quickNeedsHelper) browser.tabs.create({url: constants.HELPER_URL});
+    return;
+  } else if (notificationId.startsWith(WAIT_NOTIFICATION_PREFIX)) {
+    // The decision buttons are in the popup; Firefox may refuse to open it from here, and the
+    // badge still counts the waiting download
+    browser.notifications.clear(notificationId);
+    browser.browserAction.openPopup().catch((err) => console.warn("[yt-dl] Could not open the popup:", err && err.message));
+    return;
   } else {
     return;
   }

@@ -8,6 +8,7 @@ const testButton = document.getElementById("test");
 const ffmpegHint = document.getElementById("ffmpeg-hint");
 const sizeHint = document.getElementById("size-hint");
 const customSizeLabel = document.getElementById("max-size-custom");
+const browseButton = document.getElementById("browse-folder");
 
 const DEFAULT_FIELDS = ["kind", "quality", "codec", "container", "audio_format", "audio_bitrate"];
 const SELECTOR_FIELDS = ["watchContainer", "watchInsertion", "shortsBar"];
@@ -29,6 +30,7 @@ const SELECT_OPTIONS = {
   max_size: constants.MAX_SIZES,
   preset: constants.DOWNLOAD_PRESETS,
   watchInsertion: constants.WATCH_INSERTIONS,
+  file_exists: constants.FILE_EXISTS,
 };
 
 // ffmpeg availability from the last health check; null until known.
@@ -208,6 +210,53 @@ function updateDependentFields() {
 }
 
 /**
+ * Describe the chosen "When a file already exists" behaviour under its select.
+ */
+function updateFileExistsHint() {
+  const choice = constants.FILE_EXISTS.find((item) => item.value === field("file_exists").value);
+  document.getElementById("file-exists-hint").textContent = choice ? choice.title : "";
+}
+
+/**
+ * Show the file settings only to a helper that applies them. While no helper has answered they
+ * stay, since a helper that starts later gets them with each download.
+ * @param {object|null} health - The helper's /health body, or null when it isn't running.
+ */
+function showFileHandling(health) {
+  const supported = !health || health.file_handling === true;
+  for (const node of document.querySelectorAll(".needs-file-handling")) node.hidden = !supported;
+  document.getElementById("file-handling-hint").hidden = supported;
+  browseButton.hidden = !(health && health.pick_folder === true);
+}
+
+/**
+ * Ask the helper for its folder window and put the chosen folder in the field. Closing the
+ * window changes nothing; Save still applies the choice.
+ */
+async function browseFolder() {
+  browseButton.disabled = true;
+  setStatus(saveStatus, "Choose a folder in the window that opened.");
+  let res;
+  try {
+    res = await browser.runtime.sendMessage({type: "pickFolder"});
+  } catch (err) {
+    res = {ok: false, error: err.message};
+  }
+  browseButton.disabled = false;
+  if (!res || !res.ok) {
+    setStatus(saveStatus, `Could not open the folder window: ${(res && res.error) || "no response"}`, "bad");
+    return;
+  }
+  const path = res.data && typeof res.data.path === "string" ? res.data.path : "";
+  if (!path) {
+    setStatus(saveStatus, "");
+    return;
+  }
+  field("download_dir").value = path;
+  setStatus(saveStatus, "Unsaved changes");
+}
+
+/**
  * Write a settings object into the form.
  * @param {object} settings - Full settings object.
  */
@@ -226,6 +275,10 @@ function fillForm(settings) {
   field("cookies").checked = settings.cookies;
   field("notifications").checked = settings.notifications;
   field("auto_update").checked = settings.auto_update;
+  field("file_exists").value = settings.file_exists;
+  field("number_prefix").checked = settings.number_prefix;
+  field("download_dir").value = settings.download_dir;
+  updateFileExistsHint();
   updateDependentFields();
   syncPreset();
 }
@@ -252,6 +305,10 @@ function readForm() {
     return {error: `Custom max size must be a whole number of MB from ${min} to ${max}.`};
   }
   defaults.max_size_mb = maxSize;
+  const downloadDir = constants.parseFolder(field("download_dir").value);
+  if (downloadDir === null) {
+    return {error: `Download folder must be a full path without "..", such as D:\\Videos, or blank for your Downloads folder.`};
+  }
   Object.assign(defaults, metadataChoices());
   const selectors = {};
   for (const key of SELECTOR_FIELDS) selectors[key] = field(key).value.trim();
@@ -272,6 +329,9 @@ function readForm() {
       cookies: field("cookies").checked,
       notifications: field("notifications").checked,
       auto_update: field("auto_update").checked,
+      file_exists: field("file_exists").value,
+      number_prefix: field("number_prefix").checked,
+      download_dir: downloadDir,
     }),
   };
 }
@@ -333,6 +393,7 @@ async function testBackend() {
   if (!res.data.reachable || !health) {
     hasFfmpeg = null;
     updateDependentFields();
+    showFileHandling(null);
     setStatus(
       testStatus,
       res.data.error || "Helper not running. Download the VidGrab helper, run it once, then restart Firefox.",
@@ -342,6 +403,7 @@ async function testBackend() {
   }
   hasFfmpeg = Boolean(health.ffmpeg);
   updateDependentFields();
+  showFileHandling(health);
   const parts = [
     `Backend v${health.version} running`,
     `yt-dlp ${health.yt_dlp_version}${health.update_available ? ` (update to ${health.yt_dlp_latest} available)` : ""}`,
@@ -357,6 +419,7 @@ form.addEventListener("change", (event) => {
   }
   if (event.target.id === "max_size" && event.target.value === constants.MAX_SIZE_CUSTOM) field("max_size_custom").focus();
   if (event.target.id === "preset") applyPreset(event.target.value);
+  if (event.target.id === "file_exists") updateFileExistsHint();
   syncPreset();
   setStatus(saveStatus, "Unsaved changes");
 });
@@ -383,6 +446,7 @@ document.getElementById("reset-selectors").addEventListener("click", () => {
 });
 
 testButton.addEventListener("click", testBackend);
+browseButton.addEventListener("click", browseFolder);
 
 populateSelects();
 for (const option of field("preset").options) option.title = constants.presetSummary(option.value);

@@ -93,6 +93,7 @@ test("every enum list has unique values and labels", () => {
     constants.CONTAINERS,
     constants.AUDIO_FORMATS,
     constants.AUDIO_BITRATES,
+    constants.FILE_EXISTS,
   ]) {
     assert.equal(new Set(list.map((item) => item.value)).size, list.length);
     for (const item of list) assert.ok(item.label);
@@ -328,4 +329,112 @@ test("defaultsLabel names the preset, or the streams with any max size", () => {
   assert.equal(constants.defaultsLabel({...defaults, max_size_mb: 1000}), "Best MP4 · max 1 GB");
   assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "m4a"}), "M4A");
   assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "mp3", audio_bitrate: "192"}), "MP3 192 kbps");
+});
+
+test("mergeSettings gives version 2 settings the file defaults", () => {
+  const merged = constants.mergeSettings({version: 2, cookies: true, selectors: {watchInsertion: "first"}});
+  assert.equal(merged.version, 3);
+  assert.equal(merged.file_exists, "ask");
+  assert.equal(merged.number_prefix, false);
+  assert.equal(merged.download_dir, "");
+  assert.equal(merged.cookies, true);
+  assert.equal(merged.selectors.watchInsertion, "first");
+});
+
+test("mergeSettings keeps valid file settings and drops invalid ones", () => {
+  const kept = constants.mergeSettings({file_exists: "keep", number_prefix: true, download_dir: "  D:/Videos  "});
+  assert.equal(kept.file_exists, "keep");
+  assert.equal(kept.number_prefix, true);
+  assert.equal(kept.download_dir, "D:/Videos");
+  const dropped = constants.mergeSettings({file_exists: "overwrite", number_prefix: "yes", download_dir: "Videos"});
+  assert.equal(dropped.file_exists, "ask");
+  assert.equal(dropped.number_prefix, false);
+  assert.equal(dropped.download_dir, "");
+});
+
+test("parseFolder accepts blank and full Windows paths only", () => {
+  const bs = String.fromCharCode(92);
+  assert.equal(constants.parseFolder("   "), "");
+  assert.equal(constants.parseFolder(`D:${bs}Videos`), `D:${bs}Videos`);
+  assert.equal(constants.parseFolder(" e:/clips "), "e:/clips");
+  assert.equal(constants.parseFolder(`${bs}${bs}server${bs}share`), `${bs}${bs}server${bs}share`);
+  for (const bad of ["Videos", "C:", "C:Videos", `${bs}${bs}server`, `${bs}Videos`, `C:${bs}a\nb`, `${bs}${bs}?${bs}C:${bs}V`, `${bs}${bs}.${bs}C:${bs}V`, "//?/C:/V", `C:${bs}a${bs}..${bs}b`, "D:/a..b", null, 5]) {
+    assert.equal(constants.parseFolder(bad), null, String(bad));
+  }
+  assert.equal(constants.parseFolder("C:/" + "a".repeat(constants.MAX_FOLDER_LENGTH)), null);
+});
+
+test("fileOptions copies the file settings for a job", () => {
+  const settings = constants.mergeSettings({file_exists: "skip", number_prefix: true, download_dir: "D:/V"});
+  assert.deepEqual(constants.fileOptions(settings), {file_exists: "skip", number_prefix: true, download_dir: "D:/V"});
+});
+
+test("a job waiting for a decision counts as active", () => {
+  assert.ok(constants.ACTIVE_STATUSES.includes("waiting"));
+  assert.equal(constants.STATUS_LABELS.waiting, "File already exists");
+});
+
+test("videoLink finds the video in watch, Shorts and youtu.be links", () => {
+  const watch = (id) => ({videoId: id, url: `https://www.youtube.com/watch?v=${id}`});
+  const short = (id) => ({videoId: id, url: `https://www.youtube.com/shorts/${id}`});
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=42s"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("http://m.youtube.com/watch?v=dQw4w9WgXcQ"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://youtu.be/dQw4w9WgXcQ?si=abc&t=10"), watch("dQw4w9WgXcQ"));
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/shorts/aBc-_12345Z?feature=share"), short("aBc-_12345Z"));
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/shorts/aBc-_12345Z/"), short("aBc-_12345Z"));
+});
+
+test("videoLink downloads just the video from a watch link in a list", () => {
+  const link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabcdefghijklmnop&index=3";
+  assert.deepEqual(constants.videoLink(link), {videoId: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"});
+});
+
+test("videoLink rejects playlists, other pages and other sites", () => {
+  for (const bad of [
+    "https://www.youtube.com/playlist?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/watch?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/watch?v=short",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQx",
+    "https://www.youtube.com/@channel",
+    "https://www.youtube.com/shorts/",
+    "https://www.youtube.com/shorts/dQw4w9WgXcQ/extra",
+    "https://youtu.be/",
+    "https://youtu.be/bad!id12345",
+    "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+    "https://example.com/?u=https://youtu.be/dQw4w9WgXcQ",
+    "ftp://youtu.be/dQw4w9WgXcQ",
+    "about:blank",
+    "not a url",
+    "",
+    null,
+    undefined,
+  ]) {
+    assert.equal(constants.videoLink(bad), null, String(bad));
+  }
+});
+
+test("videoLink turns live and embed links into watch links", () => {
+  const watch = {videoId: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"};
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/live/dQw4w9WgXcQ?si=abc"), watch);
+  assert.deepEqual(constants.videoLink("https://m.youtube.com/live/dQw4w9WgXcQ/"), watch);
+  assert.deepEqual(constants.videoLink("https://www.youtube.com/embed/dQw4w9WgXcQ?start=30&list=PLabcdefghijklmnop"), watch);
+  for (const bad of [
+    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    "https://www.youtube.com/embed/videoseries?list=PLabcdefghijklmnop",
+    "https://www.youtube.com/live/",
+    "https://www.youtube.com/live/dQw4w9WgXcQ/extra",
+  ]) {
+    assert.equal(constants.videoLink(bad), null, bad);
+  }
+});
+
+test("playlistUrl builds playlist pages but not for mixes or queues", () => {
+  assert.equal(constants.playlistUrl("PLabc_def-123"), "https://www.youtube.com/playlist?list=PLabc_def-123");
+  assert.equal(constants.playlistUrl("WL"), "https://www.youtube.com/playlist?list=WL");
+  for (const bad of ["RDdQw4w9WgXcQ", "RDMM", "TLGGabcdefghijkl", "", "PL bad", "PL&x=1", null, undefined, 5]) {
+    assert.equal(constants.playlistUrl(bad), null, String(bad));
+  }
 });

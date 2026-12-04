@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const testURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1091,5 +1092,130 @@ func TestParserReadsFormat(t *testing.T) {
 	}
 	if p.Feed(FormatPrefix+"not json") != nil {
 		t.Error("bad payload gave an update")
+	}
+}
+
+func TestNumberPrefix(t *testing.T) {
+	cases := []struct {
+		pos, size int
+		want      string
+	}{
+		{1, 5, "01 - "},
+		{7, 99, "07 - "},
+		{7, 100, "007 - "},
+		{12, 1500, "0012 - "},
+		// A position past the size it was given still gets all its digits
+		{120, 50, "120 - "},
+	}
+	for _, c := range cases {
+		if got := NumberPrefix(c.pos, c.size); got != c.want {
+			t.Errorf("NumberPrefix(%d, %d) = %q, want %q", c.pos, c.size, got, c.want)
+		}
+	}
+}
+
+func TestNumberPrefixInTemplatesCountsAgainstTitle(t *testing.T) {
+	opts := DefaultJobOptions()
+	opts.Prefix = "007 - "
+	args := BuildArgs(opts, testURL, testOut, false, 4, true, testTools)
+	want := "007 - " + titleField(testOut, "007 - ") + " [%(id)s].%(ext)s"
+	if got := valueAfter(t, args, "-o"); got != want {
+		t.Fatalf("-o %q, want %q", got, want)
+	}
+	if titleLimit(testOut, "007 - ") != titleLimit(testOut, "")-len("007 - ") && titleLimit(testOut, "") != maxTitleBytes {
+		t.Fatal("the prefix does not count against the title")
+	}
+	long := filepath.Join(testOut, strings.Repeat("g", 90))
+	if titleLimit(long, "007 - ") != titleLimit(long, "")-len("007 - ") {
+		t.Fatalf("limit with prefix %d, without %d", titleLimit(long, "007 - "), titleLimit(long, ""))
+	}
+	// Size-limited downloads carry it too, a fit included (which drops only the clip)
+	sized := opts
+	sized.MaxSizeMB = 20
+	sized.ClipStart = 30
+	fit := BuildFitArgs(sized, testURL, testOut, false, 4, testTools, "1a2b3c4d", "18")
+	if got := valueAfter(t, fit, "-o"); !strings.HasPrefix(got, "007 - %(title).") || strings.Contains(got, "0m30s") {
+		t.Fatalf("fit -o %q", got)
+	}
+	source := BuildSourceArgs(sized, testURL, testOut, false, 4, testTools, "1a2b3c4d", 720)
+	if got := valueAfter(t, source, "-o"); !strings.HasPrefix(got, "007 - %(title).") || !strings.Contains(got, "(0m30s-end) [") {
+		t.Fatalf("source -o %q", got)
+	}
+}
+
+func TestSanitiseTitle(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Plain title", "Plain title"},
+		{"What? Yes: no", "What\uff1f Yes\uff1a no"},
+		{`AC/DC \ "Live" <1> | *`, "AC\u29f8DC \u29f9 \uff02Live\uff02 \uff1c1\uff1e \uff5c \uff0a"},
+		{"Live at 10:30 and 1:02:03", "Live at 10_30 and 1_02_03"},
+		{"Line one\nLine two", "Line one Line two"},
+		{"Many\n\n\nbreaks", "Many breaks"},
+		{"\n - Edge -\n", "Edge"},
+		{"Tab\there\x7f", "Tabhere"},
+		{"\x01\x02", "_"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := SanitiseTitle(c.in); got != c.want {
+			t.Errorf("SanitiseTitle(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPredictFinalPath(t *testing.T) {
+	video := DefaultJobOptions()
+	mkv := video
+	mkv.Container = "mkv"
+	audio := DefaultJobOptions()
+	audio.Kind, audio.AudioFormat = "audio", "m4a"
+	sized := video
+	sized.MaxSizeMB = 20
+	clip := video
+	clip.ClipStart, clip.ClipEnd = 90, 245
+	numbered := video
+	numbered.Prefix = "03 - "
+	cases := []struct {
+		name   string
+		opts   JobOptions
+		title  string
+		ffmpeg bool
+		want   string
+	}{
+		{"video", video, "Clip", true, "Clip.mp4"},
+		{"mkv", mkv, "Clip", true, "Clip.mkv"},
+		{"no ffmpeg", mkv, "Clip", false, "Clip.mp4"},
+		{"audio", audio, "Song", true, "Song.m4a"},
+		{"sized", sized, "Clip", true, "Clip (20 MB).mp4"},
+		{"clip", clip, "Clip", true, "Clip (1m30s-4m05s).mp4"},
+		{"prefix", numbered, "Clip", true, "03 - Clip.mp4"},
+		{"sanitised", video, "Why? 10:30", true, "Why\uff1f 10_30.mp4"},
+		{"trailing dots", video, "Wait...", true, "Wait.mp4"},
+	}
+	for _, c := range cases {
+		if got := PredictFinalPath(c.opts, testOut, c.title, c.ffmpeg); got != filepath.Join(testOut, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, filepath.Join(testOut, c.want))
+		}
+	}
+	// A long title is cut where the template cuts it, never inside a character
+	long := strings.Repeat("é", 100)
+	got := filepath.Base(PredictFinalPath(numbered, testOut, long, true))
+	title := strings.TrimSuffix(strings.TrimPrefix(got, "03 - "), ".mp4")
+	if len(title) != titleLimit(testOut, "03 - ") || !utf8.ValidString(title) {
+		t.Errorf("cut title %d bytes (limit %d), valid %v", len(title), titleLimit(testOut, "03 - "), utf8.ValidString(title))
+	}
+	if odd := cutUTF8("aé", 2); odd != "a" {
+		t.Errorf("cutUTF8 split a character: %q", odd)
+	}
+}
+
+func TestPlaylistCount(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  int
+	}{{json.Number("250"), 250}, {float64(12), 12}, {nil, 0}, {"12", 0}, {json.Number("-1"), 0}} {
+		if got := PlaylistCount(map[string]any{"playlist_count": c.value}); got != c.want {
+			t.Errorf("PlaylistCount(%v) = %d, want %d", c.value, got, c.want)
+		}
 	}
 }

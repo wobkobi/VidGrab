@@ -1,6 +1,7 @@
 // "Download with VidGrab" entry in the three-dot menu of videos on the home page, search results, the
 // watch page's related videos and playlists. The main row downloads with the saved defaults; its
 // chevron unfolds every preset and "More options", which opens the full panel for that video.
+// A playlist card's menu gets "Download playlist..." instead, which opens the list panel.
 var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 (function () {
@@ -35,30 +36,36 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const CLAIM_MS = 1500;
   const TOAST_MS = 3500;
 
-  // Video whose menu button was clicked last, the button itself (the panel's anchor) and when
+  // Video or playlist whose menu button was clicked last, the button itself (the panel's anchor) and when
   let pending = null;
   let watcher = null;
   let toastTimer = null;
 
   /**
-   * Find the video a card links to.
-   * @param {Element} card - Video card element.
-   * @returns {string|null} Watch URL for the video, or null when the card is not a single video.
+   * Find what a card stands for: one video, or a whole playlist.
+   * @param {Element} card - Video or playlist card element.
+   * @returns {{url: string, mode: "video"|"list"}|null} Watch URL of the video or the playlist's
+   *   page URL, or null for a Mix or a card with no usable link.
    */
-  function cardVideoUrl(card) {
-    const link = card.querySelector(VIDEO_LINK);
-    if (!link) return null;
-    const href = link.getAttribute("href") || "";
-    // A playlist or Mix card links to its first video with &list=; skip those, since the item
-    // would download one video while the card stands for the whole list. Any link on the card
-    // counts (the first one isn't always the list link), and Mix ids start with RD ("My Mix"
-    // is RDMM). Rows of a playlist page or the watch-page queue carry &list= too, but each
-    // stands for one video.
+  function cardTarget(card) {
+    // A playlist or Mix card links to its first video with &list=; the card stands for the whole
+    // list, so it gets the list's item rather than one for that video. Any link on the card
+    // counts (the first one isn't always the list link). A playlist card links its page as
+    // well ("View full playlist"), which gives the list id. A Mix has no page and is endless,
+    // so it gets no item at all: its ids start with RD ("My Mix" is RDMM). Rows of a playlist
+    // page or the watch-page queue carry &list= too, but each stands for one video.
     if (!card.matches(LIST_ROWS) && !card.querySelector('a[href*="/shorts/"]')) {
-      if (card.querySelector('a[href^="/playlist?list="], a[href*="start_radio="], a[href*="list=RD"]')) return null;
+      if (card.querySelector('a[href*="start_radio="], a[href*="list=RD"]')) return null;
+      const listLink = card.querySelector('a[href^="/playlist?list="]');
+      if (listLink) {
+        const list = new URL(listLink.getAttribute("href"), location.origin).searchParams.get("list");
+        const url = YTDL.constants.playlistUrl(list);
+        return url ? { url, mode: "list" } : null;
+      }
     }
-    const id = content.videoIdFromUrl(href);
-    return id ? `https://www.youtube.com/watch?v=${id}` : null;
+    const link = card.querySelector(VIDEO_LINK);
+    const id = link ? content.videoIdFromUrl(link.getAttribute("href") || "") : null;
+    return id ? { url: `https://www.youtube.com/watch?v=${id}`, mode: "video" } : null;
   }
 
   /**
@@ -195,6 +202,72 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   }
 
   /**
+   * Give an entry the keyboard and pointer handling every entry needs inside YouTube's listbox.
+   * @param {HTMLElement} entry - The entry's outer element.
+   * @param {HTMLElement} main - Its first row, which takes focus for the entry.
+   * @param {() => HTMLElement[]} rows - The entry's rows Up/Down move through, in order.
+   */
+  function wireEntry(entry, main, rows) {
+    // The listbox counts the entry as one of its items: its arrow keys focus the entry itself,
+    // which does nothing on Enter, so focus passes on to the main row
+    entry.addEventListener("focus", (event) => {
+      if (event.target === entry) main.focus();
+    });
+    // Up/Down move through the entry's own rows. Past its last row focus goes to YouTube's
+    // first item; Up from the main row is left to the listbox, which wraps to the bottom.
+    entry.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const visible = rows().filter((row) => content.isVisible(row));
+      const current = visible.indexOf(event.target instanceof Element ? event.target.closest(".yt-dl-menu-item") : null);
+      const next = event.key === "ArrowDown" ? visible[current + 1] || entry.nextElementSibling : current > 0 ? visible[current - 1] : null;
+      if (!next) return;
+      event.preventDefault();
+      event.stopPropagation();
+      next.focus();
+    });
+    // Polymer's tap gesture comes from these on the listbox, where it would select the entry as
+    // a YouTube item and close the menu, even on a tap of the chevron
+    for (const type of ["mousedown", "mouseup", "touchstart", "touchend"]) {
+      entry.addEventListener(type, (event) => event.stopPropagation());
+    }
+  }
+
+  /**
+   * Open the panel for a card once its menu has closed: on the next frame, so the menu's own
+   * focus restore to its button lands before the panel takes focus. open() toggles, so a panel
+   * already open for this card is left open.
+   * @param {{url: string, button: Element}} target - What to download and the menu button clicked.
+   * @param {{mode: "video"|"list", heading?: string}} opts - The rest of the panel options.
+   */
+  function openPanelFor(target, opts) {
+    requestAnimationFrame(() => {
+      if (!target.button.isConnected || content.panel.isOpenFor(target.button)) return;
+      content.panel.open({ anchor: target.button, url: target.url, ...opts });
+    });
+  }
+
+  /**
+   * Build a playlist card's entry: one row that opens the list panel, as the playlist page's
+   * button does. There is no one-click download for a whole list.
+   * @param {{url: string, button: Element}} target - Playlist URL and the menu button clicked.
+   * @param {Element} list - Menu list it goes into.
+   * @returns {HTMLElement} The entry.
+   */
+  function buildListEntry(target, list) {
+    const main = el("div", { className: "yt-dl-menu-item", role: "menuitem", tabindex: "0", "aria-haspopup": "dialog" }, [
+      content.brandIcon(),
+      el("span", { className: "yt-dl-menu-text" }, [el("span", { text: "Download playlist..." })]),
+    ]);
+    onActivate(main, () => {
+      closeMenu(list);
+      openPanelFor(target, { mode: "list", heading: "Download playlist" });
+    });
+    const entry = el("div", { className: "yt-dl-menu" }, [main]);
+    wireEntry(entry, main, () => [main]);
+    return entry;
+  }
+
+  /**
    * Build the menu entry: the main row, and below it the presets and "More options", folded
    * until the chevron opens them. They unfold inline because a flyout beside the menu would be
    * clipped by the dropdown. Rebuilt for every menu, since YouTube reuses one dropdown for
@@ -236,12 +309,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     const more = el("div", { className: "yt-dl-menu-item yt-dl-menu-more", role: "menuitem", tabindex: "0" }, [pathIcon(TUNE_PATH, "yt-dl-icon"), el("span", { text: "More options..." })]);
     onActivate(more, () => {
       finish();
-      // Next frame, so the menu's own focus restore to its button lands before the panel
-      // takes focus. open() toggles, so a panel already open for this card is left open.
-      requestAnimationFrame(() => {
-        if (!target.button.isConnected || content.panel.isOpenFor(target.button)) return;
-        content.panel.open({ anchor: target.button, url: target.url, mode: "video" });
-      });
+      openPanelFor(target, { mode: "video" });
     });
     choices.append(more);
 
@@ -278,28 +346,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     });
 
     const entry = el("div", { className: "yt-dl-menu" }, [main, choices]);
-    // The listbox counts the entry as one of its items: its arrow keys focus the entry itself,
-    // which does nothing on Enter, so focus passes on to the main row
-    entry.addEventListener("focus", (event) => {
-      if (event.target === entry) main.focus();
-    });
-    // Up/Down move through the entry's own rows. Past its last row focus goes to YouTube's
-    // first item; Up from the main row is left to the listbox, which wraps to the bottom.
-    entry.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const rows = [main, ...choices.querySelectorAll(".yt-dl-menu-item")].filter((row) => content.isVisible(row));
-      const current = rows.indexOf(event.target instanceof Element ? event.target.closest(".yt-dl-menu-item") : null);
-      const next = event.key === "ArrowDown" ? rows[current + 1] || entry.nextElementSibling : current > 0 ? rows[current - 1] : null;
-      if (!next) return;
-      event.preventDefault();
-      event.stopPropagation();
-      next.focus();
-    });
-    // Polymer's tap gesture comes from these on the listbox, where it would select the entry as
-    // a YouTube item and close the menu, even on a tap of the chevron
-    for (const type of ["mousedown", "mouseup", "touchstart", "touchend"]) {
-      entry.addEventListener(type, (event) => event.stopPropagation());
-    }
+    wireEntry(entry, main, () => [main, ...choices.querySelectorAll(".yt-dl-menu-item")]);
     return entry;
   }
 
@@ -313,7 +360,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     const list = openMenuList();
     if (!list) return false;
     for (const old of document.querySelectorAll(".yt-dl-menu")) old.remove();
-    list.prepend(buildEntry(pending, list));
+    list.prepend(pending.mode === "list" ? buildListEntry(pending, list) : buildEntry(pending, list));
     refitMenu(list);
     pending = null;
     return true;
@@ -351,9 +398,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       for (const old of document.querySelectorAll(".yt-dl-menu")) old.remove();
       const card = button.closest(ITEM_SELECTOR);
       if (!card) return;
-      const url = cardVideoUrl(card);
-      if (!url) return;
-      pending = { url, button, at: Date.now() };
+      const found = cardTarget(card);
+      if (!found) return;
+      pending = { ...found, button, at: Date.now() };
       watchForMenu();
     },
     true,
