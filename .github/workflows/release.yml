@@ -4,7 +4,8 @@
 # another reason a release needs a version bump.
 #
 # The add-on is listed on AMO: each version is submitted there for review and Firefox updates it
-# from AMO once approved. The GitHub release carries the Windows helper. Submitting needs the AMO API
+# from AMO once approved. The GitHub release carries the Windows helper, and attach-xpi.yml adds
+# the AMO-signed add-on as VidGrab.xpi after the review passes. Submitting needs the AMO API
 # key and secret (addons.mozilla.org > Developer Hub > Manage API Keys) in the WEB_EXT_API_KEY
 # and WEB_EXT_API_SECRET repository secrets.
 name: Release
