@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
-## [2.14.0] - 2026-12-04
+## [2.14.0] - 2026-12-05
 
 ### Added
 
