@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Three-dot menu:** The Download with VidGrab item names the default it downloads with, and its
+  chevron unfolds the presets to download as one of them instead. More options... opens the full
+  download panel for that video.
 - **Popup:** Hovering Subtitles, Dubbed audio or Chapters in a download's details shows what went
   in: the subtitle languages, the audio languages (original first) or the number of chapters.
 - **Panel:** On a single video, the Subtitles, Dubbed audio and Chapters boxes are greyed out with
