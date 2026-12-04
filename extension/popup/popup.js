@@ -244,7 +244,11 @@ function detailLines(job) {
   const lines = [];
   const options = job.options || {};
   const f = job.format;
-  if (f && typeof f === "object") {
+  const known = Boolean(f && typeof f === "object");
+  // A merged format id is the video's id then one per audio track, so "401+140-19+251-0" is
+  // the original sound plus one dub
+  const tracks = known && format.codecName(f.vcodec) && f.format_id ? String(f.format_id).split("+").length - 1 : 1;
+  if (known) {
     const video = format.codecName(f.vcodec);
     if (video) {
       const parts = [video];
@@ -263,7 +267,8 @@ function detailLines(job) {
       if (layout) parts.push(layout);
       const rate = format.bitrate(f.abr);
       if (rate) parts.push(rate);
-      lines.push(["Audio", parts.join(" · "), f.acodec]);
+      if (tracks > 1) parts.push(`${tracks} tracks`);
+      lines.push(["Audio", parts.join(" · "), tracks > 1 ? `${f.acodec}. The first track; the others are dubs` : f.acodec]);
     }
     // The streams' own container, then the file's when the merge or conversion changes it
     const ext = String(f.ext || "").toUpperCase();
@@ -298,7 +303,12 @@ function detailLines(job) {
   if (start > 0 || end > 0) lines.push(["Clip", `${format.clock(start)}-${end > 0 ? format.clock(end) : "end"}`]);
 
   const embedded = constants.METADATA.filter(({key}) => options[key] === true && !constants.metadataBlocked(key, options));
-  lines.push(["Embeds", embedded.length ? embedded.map(({label}) => label).join(", ") : "Nothing"]);
+  // Dubbed audio is a request: once the format is picked, a single audio track means the video
+  // had no dubs to add (YouTube's automatic AI dubs are skipped)
+  const noDubs = known && tracks <= 1;
+  const labels = embedded.map(({key, label}) => (key === "embed_dubs" && noDubs ? `${label} (none found)` : label));
+  const tip = noDubs && embedded.some(({key}) => key === "embed_dubs") ? "Only dubs the uploader added are kept; YouTube's automatic AI dubs are skipped" : "";
+  lines.push(["Embeds", labels.length ? labels.join(", ") : "Nothing", tip]);
   return lines;
 }
 
