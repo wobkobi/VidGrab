@@ -881,6 +881,56 @@ func TestSizedDownloadArgs(t *testing.T) {
 	}
 }
 
+func TestLoadInfoArgs(t *testing.T) {
+	opts := DefaultJobOptions()
+	opts.ClipStart, opts.ClipEnd = 5, 10
+	tools := Tools{YtDlp: "yt-dlp", FfmpegDir: `C:\ffmpeg`}
+	const path = `C:\Temp\vidgrab-info-1.json`
+	for name, args := range map[string][]string{
+		"download": BuildArgs(opts, testURL, "out", true, 4, true, tools, "251-0", "251-1"),
+		"fit":      BuildFitArgs(JobOptions{Kind: "video", MaxSizeMB: 10}, testURL, "out", true, 4, tools, "1a2b3c4d", "133+140"),
+		"source":   BuildSourceArgs(opts, testURL, "out", true, 4, tools, "1a2b3c4d", 480),
+	} {
+		loaded := LoadInfoArgs(args, path)
+		// Every flag stays as it was; only the "--" URL ending becomes the info file
+		want := append(slices.Clone(args[:len(args)-2]), "--load-info-json", path)
+		if !slices.Equal(loaded, want) || slices.Contains(loaded, testURL) || slices.Contains(loaded, "--") {
+			t.Errorf("%s: %v", name, loaded)
+		}
+		if !slices.Equal(args[len(args)-2:], []string{"--", testURL}) {
+			t.Errorf("%s: the URL command changed to %v", name, args)
+		}
+	}
+	odd := []string{"yt-dlp", "-J"}
+	if got := LoadInfoArgs(odd, path); !slices.Equal(got, odd) {
+		t.Errorf("a command without the URL ending became %v", got)
+	}
+}
+
+func TestLoadableInfo(t *testing.T) {
+	formats := []any{map[string]any{"format_id": "18"}}
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+		want bool
+	}{
+		{"video", map[string]any{"_type": "video", "live_status": "not_live", "formats": formats}, true},
+		{"ended stream", map[string]any{"live_status": "was_live", "formats": formats}, true},
+		{"no type", map[string]any{"formats": formats}, true},
+		{"nil", nil, false},
+		{"no formats", map[string]any{"_type": "video"}, false},
+		{"playlist", map[string]any{"_type": "playlist", "formats": formats}, false},
+		{"live", map[string]any{"live_status": "is_live", "formats": formats}, false},
+		{"is_live flag", map[string]any{"is_live": true, "formats": formats}, false},
+		{"upcoming", map[string]any{"live_status": "is_upcoming", "formats": formats}, false},
+		{"just ended", map[string]any{"live_status": "post_live", "formats": formats}, false},
+	} {
+		if got := LoadableInfo(tc.raw); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestParserCodecs(t *testing.T) {
 	parser := NewOutputParser(2)
 	if u := parser.Feed("YTDLP_CODECS avc1.4d401f mp4a.40.2"); u != nil {

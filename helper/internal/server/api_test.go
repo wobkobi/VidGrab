@@ -1110,9 +1110,135 @@ func TestUpdateInstallsAndClearsInfoCache(t *testing.T) {
 	if string(resp.body) != "{\"updated\":true,\"version\":\"2026.11.01\"}\n" {
 		t.Fatalf("body %s", resp.body)
 	}
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("the update should clear the video's full info")
+	}
 	e.get(infoURL(videoURL))
 	if n := len(e.fetcher.recorded()); n != 2 {
 		t.Fatalf("%d fetches; the update should clear the /info cache", n)
+	}
+}
+
+func TestInfoThenJobsLoadTheFetchedInfo(t *testing.T) {
+	withChildTemp(t)
+	e := newEnv(t, withFinishingProcs())
+	e.get(infoURL(videoURL))
+	plain := e.createJob(map[string]any{"url": videoURL})
+	waitFor(t, func() bool { return e.jobStatus(plain) == "complete" })
+	// A size-limited job needs the formats, and gets them from the same fetch
+	sized := e.createJob(map[string]any{"url": videoURL, "options": map[string]any{"max_size_mb": 10}})
+	waitFor(t, func() bool { return e.starter.count() == 2 })
+	if calls := e.fetcher.recorded(); !slices.Equal(calls, []fetchCall{{videoURL, false, ""}}) {
+		t.Fatalf("calls %v", calls)
+	}
+	for i, id := range []string{plain, sized} {
+		if args := e.starter.proc(i).args; !slices.Contains(args, "--load-info-json") || slices.Contains(args, videoURL) {
+			t.Fatalf("job %s args %v", id, args)
+		}
+	}
+}
+
+func TestJobFetchIsKeptForTheNextJob(t *testing.T) {
+	withChildTemp(t)
+	e := newEnv(t, withFinishingProcs())
+	// A size-limited job fetches the full info; a second download of the video reuses it, title
+	// included
+	first := e.createJob(map[string]any{"url": videoURL, "options": map[string]any{"max_size_mb": 10}})
+	waitFor(t, func() bool { return e.starter.count() == 1 })
+	resp := e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "audio"}})
+	expectStatus(t, resp, 202)
+	job := resp.json(t)["jobs"].([]any)[0].(map[string]any)
+	waitFor(t, func() bool { return e.starter.count() == 2 })
+	if job["title"] != "Me at the zoo" || len(e.fetcher.recorded()) != 1 {
+		t.Fatalf("job %v after %s, calls %v", job, first, e.fetcher.recorded())
+	}
+	if args := e.starter.proc(1).args; !slices.Contains(args, "--load-info-json") {
+		t.Fatalf("args %v", args)
+	}
+}
+
+func TestVideoCacheBoundsAndExpiry(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now()
+	url := func(i int) string { return fmt.Sprintf("https://www.youtube.com/watch?v=v%010d", i) }
+	for i := range VideoCacheMax + 1 {
+		e.server.rememberVideo(url(i), false, videoRaw(), now.Add(time.Duration(i)*time.Second), 0)
+	}
+	e.server.cacheMu.Lock()
+	kept := len(e.server.videos)
+	e.server.cacheMu.Unlock()
+	if kept != VideoCacheMax {
+		t.Fatalf("%d kept, want %d", kept, VideoCacheMax)
+	}
+	if _, _, ok := e.server.cachedVideo(url(0), false); ok {
+		t.Fatal("the oldest entry was not the one dropped")
+	}
+	if raw, at, ok := e.server.cachedVideo(url(VideoCacheMax), false); !ok || raw["title"] != "Me at the zoo" || !at.Equal(now.Add(VideoCacheMax*time.Second)) {
+		t.Fatalf("newest entry %v %v %v", raw, at, ok)
+	}
+
+	// An entry past its time is neither answered nor kept
+	e.server.rememberVideo(videoURL, false, videoRaw(), now.Add(-VideoCacheTTL), 0)
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("an expired entry answered")
+	}
+	e.server.cacheMu.Lock()
+	_, held := e.server.videos[videoKey{videoURL, false}]
+	e.server.cacheMu.Unlock()
+	if held {
+		t.Fatal("an expired entry is still held")
+	}
+
+	// Keyed on cookies, like the /info cache
+	e.server.rememberVideo(videoURL, false, videoRaw(), now, 0)
+	if e.server.cachedTitle(videoURL) != "Me at the zoo" {
+		t.Fatal("no title from the full info")
+	}
+	if _, _, ok := e.server.cachedVideo(videoURL, true); ok {
+		t.Fatal("info fetched without cookies answered for a download with them")
+	}
+	e.do("PUT", "/settings", map[string]any{"cookies": true}, nil)
+	if e.server.cachedTitle(videoURL) != "" {
+		t.Fatal("a title fetched without cookies answered with them on")
+	}
+}
+
+func TestCachedTitleDropsExpiredVideos(t *testing.T) {
+	e := newEnv(t)
+	e.server.rememberVideo(videoURL, false, videoRaw(), time.Now().Add(-VideoCacheTTL), 0)
+	if title := e.server.cachedTitle(videoURL); title != "" {
+		t.Fatalf("title %q from an expired entry", title)
+	}
+	e.server.cacheMu.Lock()
+	held := len(e.server.videos)
+	e.server.cacheMu.Unlock()
+	if held != 0 {
+		t.Fatal("cachedTitle left an expired entry in memory")
+	}
+}
+
+func TestFetchFromBeforeAnUpdateIsNotCached(t *testing.T) {
+	// /info's fetch is still running when an update clears the caches; what it brings back
+	// came from the old yt-dlp and must not be kept
+	fetching, finish := make(chan struct{}), make(chan struct{})
+	e := newEnv(t, func(e *testEnv, c *Config) {
+		c.FetchInfo = func(ctx context.Context, url string, flat bool, items string, cookies bool) (map[string]any, error) {
+			close(fetching)
+			<-finish
+			return e.fetcher.fetch(ctx, url, flat, items, cookies)
+		}
+	})
+	done := make(chan response, 1)
+	go func() { done <- e.get(infoURL(videoURL)) }()
+	<-fetching
+	expectStatus(t, e.post("/update", nil), 200)
+	close(finish)
+	expectStatus(t, <-done, 200)
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("a fetch from before the update filled the video cache")
+	}
+	if _, ok := e.server.cachedInfo(videoURL); ok {
+		t.Fatal("a fetch from before the update filled the /info cache")
 	}
 }
 

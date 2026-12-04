@@ -62,6 +62,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Helper:** Downloads start several seconds sooner: the video's details are read once instead
+  of twice. A download started from the panel uses the details the panel just read, and one that
+  checks for an existing file, dubbed audio or a max size downloads from what that check read.
 - **Helper:** Setup and download errors say what to do: no internet or GitHub rate limiting
   during setup, a sign-in, age check, private or members-only video, Firefox's cookies locked by
   another profile, or a download folder it can't write to. The raw error stays in the details.
