@@ -241,6 +241,14 @@ type job struct {
 	// unrenamed is a finished "Title [id].ext" a stopped run left before moving it to its final
 	// name; the next run renames it even though yt-dlp reports it as already downloaded.
 	unrenamed string
+	// prefetchTried is set once a read-ahead of the job's details started, so a failed or
+	// skipped one is not tried again while the job stays queued; cleared when the job starts or
+	// leaves the queue (see dropPrefetchLocked).
+	prefetchTried bool
+	// extracted is set once the current run's yt-dlp is past extracting the video (it printed
+	// its format or progress, or loaded the details instead); read-ahead waits for it (see
+	// prefetchLocked)
+	extracted bool
 }
 
 func optional(s string) *string {
@@ -409,6 +417,12 @@ type QueueConfig struct {
 	// known (from /info), so a download that needs nothing else from it still loads it; ok is
 	// false otherwise. Nil means nothing is cached.
 	CachedVideoInfo func(canonical string, cookies bool) (raw map[string]any, fetched time.Time, ok bool)
+	// PrefetchInfo is VideoInfo for reading a queued job's details ahead of its run while other
+	// downloads hold the slots (see JobQueue.prefetchLocked), so it should not displace what
+	// VideoInfo keeps for the panel. ctx ends when the job is paused, cancelled or starts
+	// without it, or the queue shuts down or is held for a yt-dlp update. Nil turns read-ahead
+	// off.
+	PrefetchInfo func(ctx context.Context, canonical string, cookies bool) (raw map[string]any, fetched time.Time, err error)
 	// Encoder returns the H.264 encoder to re-encode with for an ffmpeg executable; by
 	// default a process-wide core.EncoderProbe. ctx ends like VideoInfo's.
 	Encoder func(ctx context.Context, ffmpeg string) string
@@ -463,6 +477,26 @@ type JobQueue struct {
 	// swept holds the custom download folders whose stale partials were cleaned this session
 	// (ownerKey), so each is swept once
 	swept map[string]bool
+
+	// Read-ahead of queued jobs' details (see prefetchLocked). prefetches holds at most
+	// PrefetchKeep entries, read or being read; reading is the one read in flight, for
+	// readingJob. prefetchExit is non-nil while the read-ahead goroutine runs and closed once it
+	// has ended. prefetchGen counts clearPrefetched calls, so a read that started before a yt-dlp
+	// update is not used after it. prefetchPausedUntil holds new reads back after a bot check or
+	// rate limit (see PrefetchBackoff). prefetchWindow is the window as last seen and
+	// prefetchSince when it last changed (see prefetchSettle, PrefetchSettle by default).
+	// prefetchWake calls prefetchLocked again once a read may start.
+	prefetchInfo        func(context.Context, string, bool) (map[string]any, time.Time, error)
+	prefetches          map[*job]*prefetch
+	reading             *prefetch
+	readingJob          *job
+	prefetchExit        chan struct{}
+	prefetchGen         uint64
+	prefetchPausedUntil time.Time
+	prefetchWindow      []*job
+	prefetchSince       time.Time
+	prefetchSettle      time.Duration
+	prefetchWake        *time.Timer
 }
 
 // cleanTarget is one video's partial files in one download folder.
@@ -492,6 +526,9 @@ func NewJobQueue(cfg QueueConfig) *JobQueue {
 		rename:         os.Rename,
 		owners:         map[string]ownerRecord{},
 		swept:          map[string]bool{},
+		prefetchInfo:   cfg.PrefetchInfo,
+		prefetches:     map[*job]*prefetch{},
+		prefetchSettle: PrefetchSettle,
 	}
 	if q.groupLimit <= 0 {
 		q.groupLimit = DefaultGroupLimit
@@ -856,10 +893,12 @@ func (q *JobQueue) Pause(id string) (JobView, error) {
 		return JobView{}, err
 	}
 	if j.status != StatusQueued && !j.isRunningStatus() {
+		current := j.status
 		q.mu.Unlock()
-		return JobView{}, &JobError{Status: 409, Message: fmt.Sprintf("Cannot pause a %s download", j.status)}
+		return JobView{}, &JobError{Status: 409, Message: fmt.Sprintf("Cannot pause a %s download", current)}
 	}
 	proc := q.stopLocked(j, StatusPaused)
+	q.prefetchLocked()
 	view := j.view()
 	q.mu.Unlock()
 	if proc != nil {
@@ -897,10 +936,12 @@ func (q *JobQueue) Cancel(id string) (JobView, error) {
 		return JobView{}, err
 	}
 	if j.isFinishedStatus() {
+		current := j.status
 		q.mu.Unlock()
-		return JobView{}, &JobError{Status: 409, Message: fmt.Sprintf("Cannot cancel a %s download", j.status)}
+		return JobView{}, &JobError{Status: 409, Message: fmt.Sprintf("Cannot cancel a %s download", current)}
 	}
 	proc := q.stopLocked(j, StatusCancelled)
+	q.prefetchLocked()
 	j.sized = nil
 	// A running job's runner removes the partials once its process has exited
 	cleanupNow := !j.running && q.claimCleanupLocked(j)
@@ -1018,6 +1059,7 @@ func (q *JobQueue) completeSkippedLocked(j *job, path string) (cleanup bool) {
 	j.existing = ""
 	j.skipped = true
 	j.warning = alreadyDownloaded
+	q.dropPrefetchLocked(j)
 	log.Printf("jobs: skipped %s, already downloaded as %s", j.videoID, j.filename)
 	return q.claimCleanupLocked(j)
 }
@@ -1086,6 +1128,9 @@ func (q *JobQueue) forgetLocked(list []*download) int {
 	for _, d := range list {
 		for _, id := range d.ids {
 			forget[id] = true
+			if j := q.jobs[id]; j != nil {
+				q.dropPrefetchLocked(j)
+			}
 			delete(q.jobs, id)
 		}
 	}
@@ -1145,8 +1190,9 @@ func (q *JobQueue) Remove(id string) error {
 		return err
 	}
 	if !j.isFinishedStatus() {
+		current := j.status
 		q.mu.Unlock()
-		return &JobError{Status: 409, Message: fmt.Sprintf("Cannot remove a %s download", j.status)}
+		return &JobError{Status: 409, Message: fmt.Sprintf("Cannot remove a %s download", current)}
 	}
 	// Cancelled (or failed) moments ago, its process has not exited yet
 	if j.running {
@@ -1224,10 +1270,23 @@ func (q *JobQueue) SetConcurrency(concurrency int) {
 
 // Hold keeps queued jobs from starting until the returned release function is called (used
 // while yt-dlp is replaced). Holds nest; calling one release function twice is harmless.
+//
+// No new read-ahead starts while held, and details already read are kept. A read in flight for
+// a queued job is cancelled, and Hold returns only once its yt-dlp has exited, so an update
+// never meets a yt-dlp.exe in use. A read a starting job has already taken belongs to that run
+// and is not waited for: the update is refused anyway while a download runs.
 func (q *JobQueue) Hold() (release func()) {
 	q.mu.Lock()
 	q.holds++
+	var exit chan struct{}
+	if q.reading != nil && q.prefetches[q.readingJob] == q.reading {
+		exit = q.prefetchExit
+	}
+	q.prefetchLocked()
 	q.mu.Unlock()
+	if exit != nil {
+		<-exit
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -1263,6 +1322,8 @@ func (q *JobQueue) Shutdown() {
 			idle = append(idle, j)
 		}
 	}
+	// closed stops read-ahead and frees what it held
+	q.prefetchLocked()
 	q.mu.Unlock()
 	for _, proc := range procs {
 		q.kill(proc)
@@ -1272,13 +1333,13 @@ func (q *JobQueue) Shutdown() {
 	}
 }
 
-// WaitIdle waits until no runner goroutine is alive and reports whether that happened within
-// timeout (used by tests and shutdown).
+// WaitIdle waits until no runner or read-ahead goroutine is alive and reports whether that
+// happened within timeout (used by tests and shutdown).
 func (q *JobQueue) WaitIdle(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
 		q.mu.Lock()
-		idle := q.runners == 0
+		idle := q.runners == 0 && q.prefetchExit == nil
 		q.mu.Unlock()
 		if idle {
 			return true
@@ -1297,6 +1358,7 @@ func (q *JobQueue) WaitIdle(timeout time.Duration) bool {
 func (q *JobQueue) stopLocked(j *job, status string) Process {
 	j.status = status
 	j.speed, j.eta, j.stage = "", "", ""
+	q.dropPrefetchLocked(j)
 	if j.running {
 		j.stoppedRun = j.runID
 		if j.cancelRun != nil {
@@ -1307,9 +1369,11 @@ func (q *JobQueue) stopLocked(j *job, status string) Process {
 	return nil
 }
 
-// scheduleLocked starts queued jobs, oldest first, while below the concurrency limit. The
-// caller holds the lock.
+// scheduleLocked starts queued jobs, oldest first, while below the concurrency limit, then
+// brings read-ahead in line with what is left (see prefetchLocked). A job takes its details
+// read ahead with it. The caller holds the lock.
 func (q *JobQueue) scheduleLocked() {
+	defer q.prefetchLocked()
 	if q.closed || q.holds > 0 {
 		return
 	}
@@ -1338,19 +1402,25 @@ func (q *JobQueue) scheduleLocked() {
 		}
 		busyTargets[t] = true
 		j.running = true
+		j.extracted = false
 		j.runID++
 		j.status = StatusDownloading
 		active++
 		q.runners++
-		go q.run(j, j.runID)
+		go q.run(j, j.runID, q.takePrefetchLocked(j))
 	}
 }
 
-// run executes yt-dlp for one job and records the outcome; it runs on its own goroutine.
-func (q *JobQueue) run(j *job, runID int) {
+// run executes yt-dlp for one job and records the outcome; it runs on its own goroutine. ahead
+// is the job's details read ahead of the run, or nil.
+func (q *JobQueue) run(j *job, runID int, ahead *prefetch) {
 	defer func() {
 		q.mu.Lock()
 		q.runners--
+		// The last run gone leaves read-ahead nothing to overlap (see prefetchLocked)
+		if q.runners == 0 {
+			q.prefetchLocked()
+		}
 		q.mu.Unlock()
 	}()
 	ffmpeg := q.ffmpeg()
@@ -1358,11 +1428,34 @@ func (q *JobQueue) run(j *job, runID int) {
 	// Read once, so the info fetched or looked up and the download's command line always
 	// agree on cookies even when the setting changes mid-run
 	q.mu.Lock()
-	cookies, fragments := q.cookies, q.fragments
+	cookies, fragments, title := q.cookies, q.fragments, j.title
 	q.mu.Unlock()
-	info, done := q.checkExisting(j, runID, ffmpeg, cookies)
+	// A job without a title takes it from the read ahead for its existing-file check. One with
+	// a title checks first, so a job that ends there (skipped or waiting, no yt-dlp needed)
+	// never waits on a read.
+	var info *videoJSON
+	if title == "" && ahead != nil {
+		info = q.awaitPrefetch(j, runID, ahead, cookies)
+		ahead = nil
+		// A pause while waiting for the read ahead ends the run here
+		if q.stopped(j, runID) {
+			q.settle(j, runID, outcome{})
+			return
+		}
+	}
+	info, done := q.checkExisting(j, runID, ffmpeg, cookies, info)
 	if done {
+		if ahead != nil {
+			ahead.cancel()
+		}
 		return
+	}
+	if ahead != nil {
+		info = q.awaitPrefetch(j, runID, ahead, cookies)
+		if q.stopped(j, runID) {
+			q.settle(j, runID, outcome{})
+			return
+		}
 	}
 	// Details /info already fetched cost nothing here, and loading them spares the download
 	// its own extraction
@@ -1443,17 +1536,18 @@ func (q *JobQueue) run(j *job, runID int) {
 // done is then true and the run is over. Every other case downloads as normal, and a clash
 // the prediction missed is numbered at the rename.
 //
-// The title comes from /info or the playlist listing; without one the full video info is
-// fetched for it, and returned as info so the run does not fetch it again. A size-limited job
-// resuming its conversion has already downloaded, so it is not checked.
-func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool) (info *videoJSON, done bool) {
+// The title comes from /info, the playlist listing or info, the details read ahead (nil when
+// there are none); without one the full video info is fetched for it. info, or what was
+// fetched, is returned so the run does not fetch it again. A size-limited job resuming its
+// conversion has already downloaded, so it is not checked.
+func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool, info *videoJSON) (*videoJSON, bool) {
 	q.mu.Lock()
 	policy, title, resuming := j.policy(), j.title, j.sized != nil
 	q.mu.Unlock()
 	if (policy != core.FileExistsAsk && policy != core.FileExistsSkip) || resuming {
-		return nil, false
+		return info, false
 	}
-	if title == "" && q.videoInfo != nil {
+	if title == "" && info == nil && q.videoInfo != nil {
 		fetched, err := q.runInfo(j, runID, cookies)
 		if q.stopped(j, runID) {
 			q.settle(j, runID, outcome{})
@@ -1502,6 +1596,8 @@ func (q *JobQueue) checkExisting(j *job, runID int, ffmpeg, cookies bool) (info 
 		j.status = StatusWaiting
 		j.existing = path
 		j.speed, j.eta = "", ""
+		// The details read for this run serve the run after the user's decision
+		q.keepDetailsLocked(j, info, cookies)
 		log.Printf("jobs: %s already exists as %s, waiting for a decision", j.videoID, filepath.Base(path))
 	}
 	j.running = false
@@ -1666,6 +1762,11 @@ func (q *JobQueue) download(j *job, runID int, args []string, parser *core.Outpu
 		if update.Percent != nil {
 			j.percent = max(j.percent, *update.Percent)
 		}
+		// The format print comes after yt-dlp's extraction, as does any progress
+		if !j.extracted && (update.Format != nil || update.Percent != nil || update.Processing) {
+			j.extracted = true
+			q.prefetchLocked()
+		}
 		if update.HasProgress() {
 			j.speed, j.eta = update.Speed, update.Eta
 		}
@@ -1736,6 +1837,11 @@ func (q *JobQueue) downloadFrom(j *job, runID int, args []string, info *videoJSO
 	defer release()
 	q.mu.Lock()
 	title, channel, format, embedded := j.title, j.channel, j.format, j.embedded
+	// Loaded details leave yt-dlp nothing to extract
+	if !j.extracted && j.stoppedRun != runID {
+		j.extracted = true
+		q.prefetchLocked()
+	}
 	q.mu.Unlock()
 	res := q.download(j, runID, core.LoadInfoArgs(args, path), parser, showFile)
 	if res.errMsg == "" || parser.Percent > 0 || !expiredFormat(parser) || q.stopped(j, runID) {

@@ -263,8 +263,8 @@ type Server struct {
 //
 // It also wires cfg.Updater to the queue: Busy reports running downloads, and Install is
 // wrapped so queued jobs cannot start while yt-dlp is replaced (the automatic update included)
-// and the /info caches are cleared after a successful update. Install refuses with
-// system.ErrUpdateBusy when a download started between Busy's check and the hold.
+// and the /info caches and read-ahead are cleared after a successful update. Install refuses
+// with system.ErrUpdateBusy when a download started between Busy's check and the hold.
 func New(cfg Config) *Server {
 	s := &Server{
 		cfg:      cfg,
@@ -326,23 +326,15 @@ func New(cfg Config) *Server {
 		// answers without yt-dlp; a fetch here is kept the same way, for the next job of the
 		// same video
 		VideoInfo: func(ctx context.Context, canonical string, cookies bool) (map[string]any, time.Time, error) {
-			if raw, at, ok := s.cachedVideo(canonical, cookies); ok {
-				return raw, at, nil
-			}
-			ctx, cancel := context.WithTimeout(ctx, core.InfoTimeout)
-			defer cancel()
-			// The format URLs' lifetime counts from the extraction, so the age runs from the
-			// start of the fetch
-			at, gen := time.Now(), s.generation()
-			raw, err := s.cfg.FetchInfo(ctx, canonical, false, "", cookies)
-			if err != nil {
-				return nil, time.Time{}, err
-			}
-			s.rememberVideo(canonical, cookies, raw, at, gen)
-			return raw, at, nil
+			return s.videoInfo(ctx, canonical, cookies, true)
 		},
 		CachedVideoInfo: s.cachedVideo,
-		Encoder:         cfg.Encoder,
+		// The queue holds what it reads ahead itself, so those reads stay out of the few
+		// entries kept for the panel and never push one out
+		PrefetchInfo: func(ctx context.Context, canonical string, cookies bool) (map[string]any, time.Time, error) {
+			return s.videoInfo(ctx, canonical, cookies, false)
+		},
+		Encoder: cfg.Encoder,
 	})
 
 	updater := cfg.Updater
@@ -505,6 +497,28 @@ func (s *Server) cachedTitle(canonical string) string {
 	return title
 }
 
+// videoInfo returns a video's full JSON and when its fetch started: the cached copy while
+// there is one (see cachedVideo), else a fetch bounded by core.InfoTimeout, kept in the cache
+// when remember is set.
+func (s *Server) videoInfo(ctx context.Context, canonical string, cookies, remember bool) (map[string]any, time.Time, error) {
+	if raw, at, ok := s.cachedVideo(canonical, cookies); ok {
+		return raw, at, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, core.InfoTimeout)
+	defer cancel()
+	// The format URLs' lifetime counts from the extraction, so the age runs from the start of
+	// the fetch
+	at, gen := time.Now(), s.generation()
+	raw, err := s.cfg.FetchInfo(ctx, canonical, false, "", cookies)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if remember {
+		s.rememberVideo(canonical, cookies, raw, at, gen)
+	}
+	return raw, at, nil
+}
+
 // generation returns the cache generation a fetch starting now belongs to (see cacheGen).
 func (s *Server) generation() uint64 {
 	s.cacheMu.Lock()
@@ -563,12 +577,15 @@ func (s *Server) dropOldVideosLocked(now time.Time) {
 	}
 }
 
+// clearInfoCache forgets what the yt-dlp an update replaced has read: the /info caches and the
+// queue's read-ahead.
 func (s *Server) clearInfoCache() {
 	s.cacheMu.Lock()
 	s.cache = map[cacheKey]cacheEntry{}
 	s.videos = map[videoKey]videoEntry{}
 	s.cacheGen++
 	s.cacheMu.Unlock()
+	s.queue.clearPrefetched()
 }
 
 // Responses
