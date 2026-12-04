@@ -1,5 +1,5 @@
 // Read-ahead of queued jobs' details. While downloads hold the slots, the next queued jobs
-// have their -J JSON read one at a time, so a job that gets a slot loads it (see
+// have their -J JSON read, up to PrefetchParallel at a time, so a job that gets a slot loads it (see
 // core.LoadInfoArgs) and starts at once instead of spending several seconds on yt-dlp's own
 // extraction first.
 
@@ -16,17 +16,27 @@ import (
 	"vidgrab/internal/core"
 )
 
-// PrefetchDepth is how many of the next queued jobs are read ahead. Reads go one at a time and
-// only this far ahead, since YouTube answers a burst of extractions from one address with its
-// bot check ("Sign in to confirm you're not a bot") or HTTP 429, and that refuses the
-// downloads themselves too. Two covers the next job of each of the usual two slots, and one at
-// a time keeps the extra requests to about the pace a slot frees up at.
-const PrefetchDepth = 2
+// PrefetchDepth is how many of the next queued jobs are read ahead, and PrefetchParallel how many
+// reads run at once. Both stay small, since YouTube answers a burst of extractions from one
+// address with its bot check ("Sign in to confirm you're not a bot") or HTTP 429, and that
+// refuses the downloads themselves too. One read at a time falls behind two slots of short
+// videos (an extraction takes 7-8 s, a theme song downloads in less), so two run at once, and
+// four ahead covers the next two jobs of each of the usual two slots.
+const (
+	PrefetchDepth    = 4
+	PrefetchParallel = 2
+)
 
 // PrefetchKeep bounds the details held at once, read or being read. A read is kept when its
 // job drops out of the next PrefetchDepth (an earlier job resumed, or one went waiting), so it
 // is not read again, but each is 0.5-1.5 MB of JSON and several times that decoded.
-const PrefetchKeep = 4
+const PrefetchKeep = 6
+
+// Values of a queued job's details field (see JobView.Details)
+const (
+	DetailsReading = "reading"
+	DetailsReady   = "ready"
+)
 
 // PrefetchMaxAge is how long a job's details read ahead are kept for its run. Half of
 // InfoMaxAge, so a job that starts just before the end still loads JSON well inside it.
@@ -52,8 +62,10 @@ var throttledRe = regexp.MustCompile(`(?i)not a bot|captcha|HTTP Error 429|too m
 // prefetch is one job's details read ahead of its run, under the cookies setting of the time.
 // info is set (under q.mu) before done closes, and stays nil when the read failed, was stopped
 // or skipped, or gave JSON a download can't load. dropped marks an entry let go while still
-// being read, so its result is thrown away.
+// being read, so its result is thrown away. exit closes once the read's
+// goroutine has ended (q.readers holds it until then), so Hold can wait for its yt-dlp.
 type prefetch struct {
+	exit    chan struct{}
 	cookies bool
 	gen     uint64
 	cancel  context.CancelFunc
@@ -74,12 +86,12 @@ type prefetch struct {
 // finished read stays until its job starts, leaves the queue or expires, or makes room (see
 // makeRoomLocked).
 //
-// A new read starts for the first job in the window with no entry and no earlier attempt, but
-// only when no read is in flight, the queue is not held, a run is past its extraction (so the
-// read never competes with one; with a slot free the scheduler starts the job itself), the
-// window has stayed the same for prefetchSettle and read-ahead is not backing off. Otherwise
-// prefetchWake comes back when the wait is over. Each read's goroutine calls back here when
-// done, which chains the reads one after another. The caller holds q.mu.
+// New reads start for the first jobs in the window with no entry and no earlier attempt, but
+// only while fewer than PrefetchParallel reads are alive, the queue is not held, a run is past
+// its extraction (so a read never competes with one; with a slot free the scheduler starts the
+// job itself), the window has stayed the same for prefetchSettle and read-ahead is not backing
+// off. Otherwise prefetchWake comes back when the wait is over. Each read's goroutine calls back here when
+// done, which starts the next. The caller holds q.mu.
 func (q *JobQueue) prefetchLocked() {
 	if q.prefetchInfo == nil {
 		return
@@ -104,32 +116,33 @@ func (q *JobQueue) prefetchLocked() {
 	// runners rather than running jobs, so the moment a run settles and the next has not
 	// started yet does not count as idle
 	idle := q.holds > 0 || q.runners == 0
-	if j := q.readingJob; j != nil && q.prefetches[j] == q.reading && (idle || !slices.Contains(window, j)) {
-		q.dropPrefetchLocked(j)
-	}
-	if q.prefetchExit != nil || idle || !q.pastExtractionLocked() {
-		return
-	}
-	var next *job
-	for _, j := range window {
-		if q.prefetches[j] == nil && !j.prefetchTried {
-			next = j
-			break
+	for j, p := range q.prefetches {
+		if q.readers[p] && (idle || !slices.Contains(window, j)) {
+			q.dropPrefetchLocked(j)
 		}
 	}
-	if next == nil {
+	if idle || !q.pastExtractionLocked() {
 		return
 	}
-	at := q.prefetchSince.Add(q.prefetchSettle)
-	if q.prefetchPausedUntil.After(at) {
-		at = q.prefetchPausedUntil
-	}
-	if wait := at.Sub(now); wait > 0 {
-		q.wakeLocked(wait)
-		return
-	}
-	if q.makeRoomLocked(window) {
-		q.startPrefetchLocked(next)
+	for _, j := range window {
+		if len(q.readers) >= q.prefetchParallel {
+			return
+		}
+		if q.prefetches[j] != nil || j.prefetchTried {
+			continue
+		}
+		at := q.prefetchSince.Add(q.prefetchSettle)
+		if q.prefetchPausedUntil.After(at) {
+			at = q.prefetchPausedUntil
+		}
+		if wait := at.Sub(now); wait > 0 {
+			q.wakeLocked(wait)
+			return
+		}
+		if !q.makeRoomLocked(window) {
+			return
+		}
+		q.startPrefetchLocked(j)
 	}
 }
 
@@ -146,7 +159,7 @@ func (q *JobQueue) windowLocked() []*job {
 	}
 	var window []*job
 	for _, id := range q.order {
-		if len(window) == PrefetchDepth {
+		if len(window) == q.prefetchDepth {
 			break
 		}
 		j := q.jobs[id]
@@ -172,7 +185,7 @@ func (q *JobQueue) pastExtractionLocked() bool {
 // makeRoomLocked reports whether another entry fits under PrefetchKeep, freeing the oldest
 // finished entries for jobs outside window to make room. The caller holds q.mu.
 func (q *JobQueue) makeRoomLocked(window []*job) bool {
-	for len(q.prefetches) >= PrefetchKeep {
+	for len(q.prefetches) >= q.prefetchKeep {
 		var oldest *job
 		for j, p := range q.prefetches {
 			if p.info != nil && !slices.Contains(window, j) && (oldest == nil || p.info.at.Before(q.prefetches[oldest].info.at)) {
@@ -217,29 +230,29 @@ func (q *JobQueue) stopWakeLocked() {
 
 // startPrefetchLocked starts reading j's details ahead on a goroutine of its own. The job's
 // title and existing-file policy are read here, under q.mu, for the goroutine's check (see
-// endsAtExistingFile). The caller holds q.mu and has checked that no other read is running.
+// endsAtExistingFile). The caller holds q.mu and has checked there is room for another read.
 func (q *JobQueue) startPrefetchLocked(j *job) {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &prefetch{cookies: q.cookies, gen: q.prefetchGen, cancel: cancel, done: make(chan struct{})}
+	p := &prefetch{exit: make(chan struct{}), cookies: q.cookies, gen: q.prefetchGen,
+		cancel: cancel, done: make(chan struct{})}
 	q.prefetches[j] = p
-	q.reading, q.readingJob = p, j
+	q.readers[p] = true
 	j.prefetchTried = true
-	exit := make(chan struct{})
-	q.prefetchExit = exit
-	go q.prefetch(ctx, j, p, exit, j.policy(), j.title)
+	j.details = DetailsReading
+	go q.prefetch(ctx, j, p, j.policy(), j.title)
 }
 
 // prefetch reads j's details for p, keeps them when they are usable, and chains the next read
-// (see prefetchLocked). exit closes once q.mu is released for the last time, so Hold can wait
-// for yt-dlp to be gone.
+// (see prefetchLocked). p.exit closes once q.mu is released for the last time, so Hold can
+// wait for yt-dlp to be gone.
 //
 // A job whose run will end at its existing file with no yt-dlp at all (see endsAtExistingFile)
 // is not read: such jobs free their slot at once, so reading them would add an extraction per
 // job at that pace, the very burst YouTube flags. A failed read is only logged: the job's run
 // reads the details itself as it would without read-ahead. A bot check or rate limit backs
 // read-ahead off for PrefetchBackoff.
-func (q *JobQueue) prefetch(ctx context.Context, j *job, p *prefetch, exit chan struct{}, policy, title string) {
-	defer close(exit)
+func (q *JobQueue) prefetch(ctx context.Context, j *job, p *prefetch, policy, title string) {
+	defer close(p.exit)
 	var raw map[string]any
 	var at time.Time
 	var err error
@@ -251,8 +264,7 @@ func (q *JobQueue) prefetch(ctx context.Context, j *job, p *prefetch, exit chan 
 	p.cancel()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.prefetchExit = nil
-	q.reading, q.readingJob = nil, nil
+	delete(q.readers, p)
 	age := time.Since(at)
 	switch {
 	case skip, p.dropped, stopped:
@@ -274,8 +286,13 @@ func (q *JobQueue) prefetch(ctx context.Context, j *job, p *prefetch, exit chan 
 			p.expiry = time.AfterFunc(PrefetchMaxAge-age, func() { q.expirePrefetch(j, p) })
 		}
 	}
-	if p.info == nil && q.prefetches[j] == p {
-		delete(q.prefetches, j)
+	if q.prefetches[j] == p {
+		if p.info == nil {
+			delete(q.prefetches, j)
+			j.details = ""
+		} else {
+			j.details = DetailsReady
+		}
 	}
 	close(p.done)
 	q.prefetchLocked()
@@ -315,6 +332,7 @@ func (q *JobQueue) expirePrefetch(j *job, p *prefetch) {
 	if q.prefetches[j] == p {
 		delete(q.prefetches, j)
 		p.info = nil
+		j.details = ""
 		log.Printf("jobs: %s's details read ahead are over %s old, so its download reads them again", j.videoID, PrefetchMaxAge)
 	}
 }
@@ -324,6 +342,7 @@ func (q *JobQueue) expirePrefetch(j *job, p *prefetch) {
 // or forgotten, for a read prefetchLocked stops, and to make room. The caller holds q.mu.
 func (q *JobQueue) dropPrefetchLocked(j *job) {
 	j.prefetchTried = false
+	j.details = ""
 	p := q.prefetches[j]
 	if p == nil {
 		return
@@ -342,6 +361,7 @@ func (q *JobQueue) dropPrefetchLocked(j *job) {
 // while this one downloads. The caller holds q.mu.
 func (q *JobQueue) takePrefetchLocked(j *job) *prefetch {
 	j.prefetchTried = false
+	j.details = ""
 	p := q.prefetches[j]
 	if p == nil {
 		return nil
@@ -371,6 +391,7 @@ func (q *JobQueue) keepDetailsLocked(j *job, info *videoJSON, cookies bool) {
 	p.expiry = time.AfterFunc(PrefetchMaxAge-age, func() { q.expirePrefetch(j, p) })
 	q.prefetches[j] = p
 	j.prefetchTried = true
+	j.details = DetailsReady
 }
 
 // awaitPrefetch returns the details p read ahead for j's run, or nil when there are none the

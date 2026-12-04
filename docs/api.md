@@ -51,11 +51,12 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 
 ## Job
 
-`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded, warning?, existing?, skipped?}`.
+`{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded, warning?, existing?, skipped?, details?}`.
 
 - `error` is a short message saying what to do for common failures (a sign-in or age check, a private or members-only video, Firefox's cookies locked, the download folder not writable), otherwise yt-dlp's own error line. `detail` keeps the raw output.
 - `warning` is only present when the download took a fallback instead of failing: it kept one audio track because the dubs could not be listed, the MP4's sound could not be converted to AAC, the existing file could not or may not be replaced (it failed, it wasn't VidGrab's, its name changed after the decision, or it became another video's), or `download_dir` could not be used. A skipped job's is `Already downloaded`.
 - `existing` is the full path of the file already there, only while the job is `waiting`.
+- `details` is only present on a `queued` job whose details are read ahead of its download: `reading`, then `ready` once they are held.
 - `skipped` is `true` on a `complete` job that downloaded nothing because its file existed (`file_exists` `skip`, or the `skip` decision); `filepath` is that file.
 
 - `format` is `null` until yt-dlp has picked a format, then `{format_id, format_note, ext, vcodec, acodec, width, height, fps, dynamic_range, vbr, abr, tbr, asr, audio_channels, filesize, size_approx}`. Fields yt-dlp doesn't know are left out. A merged download is one format, such as `137+140`. When MP4 sound is re-encoded to AAC, `acodec` and `abr` describe the new sound.

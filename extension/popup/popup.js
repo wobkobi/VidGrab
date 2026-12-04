@@ -165,6 +165,12 @@ function metaText(job) {
     case "processing":
       if (format.isConverting(job)) return format.convertingMeta(job);
       return job.kind === "audio" ? "Converting audio..." : "Merging video and audio...";
+    // The helper reads the next queued videos' details while others download (older helpers
+    // send no details), so these start without their own Preparing wait
+    case "queued":
+      if (job.details === "reading") return `${label} · Reading details...`;
+      if (job.details === "ready") return `${label} · Ready`;
+      return label;
     case "paused":
       return `${label} at ${format.percent(job.percent)}`;
     // The title and full bar already say it finished; the filename is on the Open button's
