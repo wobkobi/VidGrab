@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.14.1] - 2026-12-05
+
+### Fixed
+
+- **Panel:** Closing Extras shrinks the panel again when it opens above the download button.
+- **Panel:** Settings sit in two even columns (Preset beside Quality, Max size beside Codec's
+  column) and the panel, fields and Now buttons are a size smaller. Greyed-out dropdowns dim like
+  the other disabled fields.
+
 ## [2.14.0] - 2026-12-05
 
 ### Added
