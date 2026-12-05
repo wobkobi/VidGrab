@@ -5,8 +5,8 @@
 // finalise step decides what happens to it: kept as it is when it plays everywhere and is
 // within the limit, otherwise re-encoded to "Title [id].<tag>.sized.mp4". Either way the
 // result is moved to "Title (N MB).mp4" (with " (2)" and so on when that name is taken, see
-// moveToFinal), so it never replaces a normal download of the same video or an earlier sized
-// one.
+// moveToFinal), so it never replaces a normal download of the same video, nor an earlier sized
+// one unless the job's file_exists policy says replace.
 //
 // A pause during the conversion kills ffmpeg and keeps the working file; the resume restarts
 // the conversion from the beginning of it (ffmpeg cannot resume an encode). A cancel or a
@@ -65,13 +65,14 @@ func encodePath(source, tag string) string {
 	return workBase(source, tag) + "." + tag + ".sized.mp4"
 }
 
-// runSized runs a size-limited video job and returns its outcome: fetch the formats, download
-// streams that fit or a capped source, then finalise. A job paused during conversion skips
-// straight to converting its kept working file.
+// runSized runs a size-limited video job and returns its outcome: fetch the formats (unless
+// info already holds them, from checkExisting or /info), download streams that fit or a capped
+// source from those same details (see downloadFrom), then finalise. A job paused during
+// conversion skips straight to converting its kept working file.
 //
 // The run gets its own context, cancelled by a pause, cancel or shutdown (see stopLocked), so
 // the info fetch and the encoder probe stop at once instead of holding the queue slot.
-func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
+func (q *JobQueue) runSized(j *job, runID int, tools core.Tools, info *videoJSON, cookies bool, fragments int) outcome {
 	ctx, cancel := context.WithCancel(context.Background())
 	q.mu.Lock()
 	if j.stoppedRun == runID {
@@ -81,7 +82,6 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 	}
 	j.cancelRun = cancel
 	state := j.sized
-	cookies, fragments := q.cookies, q.fragments
 	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
@@ -95,10 +95,16 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 			return q.convert(ctx, j, runID, tools, *state)
 		}
 	}
-	if q.videoInfo == nil {
+	if info == nil && q.videoInfo == nil {
 		return outcome{errMsg: "Size limits are not available"}
 	}
-	raw, err := q.videoInfo(ctx, j.url)
+	var err error
+	if info == nil {
+		var raw map[string]any
+		var at time.Time
+		raw, at, err = q.videoInfo(ctx, j.url, cookies)
+		info = &videoJSON{raw: raw, at: at}
+	}
 	if q.stopped(j, runID) {
 		return outcome{}
 	}
@@ -110,6 +116,7 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 		}
 		return res
 	}
+	raw := info.raw
 	title, _ := raw["title"].(string)
 	channel := core.ChannelOf(raw)
 	q.mu.Lock()
@@ -167,11 +174,14 @@ func (q *JobQueue) runSized(j *job, runID int, tools core.Tools) outcome {
 			streams = 1
 		}
 	}
-	parser := core.NewOutputParser(streams)
-	if j.options.Clipped() {
-		parser.ClipSeconds = duration
+	newParser := func() *core.OutputParser {
+		parser := core.NewOutputParser(streams)
+		if j.options.Clipped() {
+			parser.ClipSeconds = duration
+		}
+		return parser
 	}
-	res := q.download(j, runID, args, parser, false)
+	res, parser := q.downloadFrom(j, runID, args, info, newParser, false)
 	if res.errMsg == "" && res.filepath == "" {
 		res.errMsg = "yt-dlp did not report the downloaded file"
 	}
@@ -474,13 +484,16 @@ func (q *JobQueue) removeWork(j *job, keep string) {
 }
 
 // removeWithRetry deletes path, retrying briefly because Windows can hold the handle for a
-// moment after a process is killed. A missing file is fine.
+// moment after a process is killed. A missing file is fine; a file still locked after the
+// last try is logged and left.
 func removeWithRetry(path string) {
+	var err error
 	for try := 0; try < 5; try++ {
-		err := os.Remove(path)
+		err = os.Remove(path)
 		if err == nil || errors.Is(err, os.ErrNotExist) {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	log.Printf("could not remove %s: %v", path, err)
 }

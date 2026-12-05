@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,8 @@ const (
 	ChannelPrefix  = "YTDLP_CHANNEL "
 	CodecsPrefix   = "YTDLP_CODECS "
 	FormatPrefix   = "YTDLP_FORMAT "
+	SubsPrefix     = "YTDLP_SUBS "
+	ChaptersPrefix = "YTDLP_CHAPTERS "
 )
 
 // SubtitleLangs is the --sub-langs pattern EmbedSubs uses: every track the uploader added, minus
@@ -41,14 +44,166 @@ const formatFields = "format_id,format_note,ext,vcodec,acodec,width,height,fps,d
 
 // OutputTemplate names downloaded files "Title [id].ext". The id keeps two videos with one
 // title apart while yt-dlp works (and lets cleanup find a job's partial files by "[id]"); the
-// queue moves the finished file to "Title.ext" afterwards (see StripID).
+// queue moves the finished file to "Title.ext" afterwards (see StripID). Downloads cut the
+// title to fit the path (see titleField).
 const OutputTemplate = "%(title)s [%(id)s].%(ext)s"
 
-// outputTemplate returns OutputTemplate with a clip's label after the title, "Title
-// (1m30s-4m05s) [id].ext", so a clip never collides with (or is skipped as "already
-// downloaded" because of) the whole video or another clip of it.
-func outputTemplate(opts JobOptions) string {
-	return "%(title)s" + opts.ClipLabel() + " [%(id)s].%(ext)s"
+// Path budget for titleField.
+const (
+	// maxPath is Windows' MAX_PATH less its terminating NUL: the longest path yt-dlp can open
+	// without the long-path opt-in, counted in UTF-16 units.
+	maxPath = 259
+	// idReserve is " [id]" for an id of up to 40 characters: YouTube's are 11, but other sites
+	// use longer ones, and the id is never cut because cleanup and renaming match on it.
+	idReserve = len(" [") + 40 + len("]")
+	// suffixReserve is room for what follows "[id]" in the deepest intermediate, such as
+	// ".1a2b3c4d.source.f399-12.webm.part-Frag1234" (a size-limited job's tag, a format id with
+	// its track number, the extension and a fragment number).
+	suffixReserve = 50
+	// maxTitleBytes keeps the whole name under NTFS's 255 characters per name, with a clip
+	// label, idReserve and suffixReserve after the title.
+	maxTitleBytes = 140
+	// minTitleBytes is kept even when the folder alone nearly fills the path, so every file
+	// still has a readable name (yt-dlp then reports the path as too long).
+	minTitleBytes = 20
+)
+
+// titleField returns the template field for the title, cut so the deepest file yt-dlp writes
+// for outDir stays under MAX_PATH: PartsDir(outDir), the title, extra (a playlist number
+// prefix and a clip's label, which sit around the title), " [id]" and suffixReserve.
+//
+// The cut is in UTF-8 bytes ("%(title).NB", which never splits a character), because every
+// UTF-16 unit Windows counts takes at least one UTF-8 byte, so N bytes never exceed N units.
+// Cutting the title rather than passing --trim-filenames keeps " [id]" whole: that option
+// trims the whole stem, so a long title would lose the marker cleanup and renaming rely on.
+func titleField(outDir, extra string) string {
+	return "%(title)." + strconv.Itoa(titleLimit(outDir, extra)) + "B"
+}
+
+// titleLimit is the byte budget titleField gives the title.
+func titleLimit(outDir, extra string) int {
+	used := utf16Len(PartsDir(outDir)) + len(`\`) + utf16Len(extra) + idReserve + suffixReserve
+	return min(max(maxPath-used, minTitleBytes), maxTitleBytes)
+}
+
+// utf16Len is the length of s in UTF-16 units, as Windows measures paths.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// outputTemplate returns OutputTemplate for outDir, with the title cut to fit (titleField)
+// and a clip's label after it, "Title (1m30s-4m05s) [id].ext", so a clip never collides with
+// (or is skipped as "already downloaded" because of) the whole video or another clip of it. A
+// playlist number prefix goes before the title, "07 - Title [id].ext".
+func outputTemplate(opts JobOptions, outDir string) string {
+	label := opts.ClipLabel()
+	return templateText(opts.Prefix) + titleField(outDir, opts.Prefix+label) + label + " [%(id)s].%(ext)s"
+}
+
+// templateText escapes literal text for an output template, where "%" starts a field.
+func templateText(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+// NumberPrefix returns the "07 - " a playlist video's file name starts with: its position in
+// the list, zero-padded to the digits of the list's size and to at least two.
+func NumberPrefix(position, size int) string {
+	width := max(len(strconv.Itoa(max(size, position))), 2)
+	return fmt.Sprintf("%0*d - ", width, position)
+}
+
+// PredictFinalPath returns the path the finished file of opts gets in outDir for a video
+// titled title, before any " (2)" numbering: what the queue checks for an existing file before
+// it downloads. It follows outputTemplate, the yt-dlp file name rules (SanitiseTitle) and the
+// rename that drops " [id]" (StripID), plus " (N MB)" for a size-limited video.
+//
+// The extension is the one opts asks for: the container for a merged video, MP4 for a video
+// without ffmpeg (YouTube's single-file formats are MP4) and the audio format for audio. A
+// title yt-dlp names differently (a rule not mirrored here) gives a path that does not exist,
+// so the download goes ahead and a clash at the rename is numbered as before.
+func PredictFinalPath(opts JobOptions, outDir, title string, ffmpeg bool) string {
+	label := opts.ClipLabel()
+	title = SanitiseTitle(cutUTF8(title, titleLimit(outDir, opts.Prefix+label)))
+	stem := strings.TrimRight(opts.Prefix+title+label, " .")
+	ext := "." + opts.Container
+	switch {
+	case opts.Kind == "audio":
+		ext = "." + opts.AudioFormat
+	case opts.SizeLimited():
+		stem += fmt.Sprintf(" (%d MB)", opts.MaxSizeMB)
+		ext = ".mp4"
+	case !ffmpeg:
+		ext = ".mp4"
+	}
+	return filepath.Join(outDir, stem+ext)
+}
+
+// cutUTF8 returns at most n bytes of s without splitting a character, as yt-dlp's
+// "%(title).NB" does.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 {
+		if r, size := utf8.DecodeLastRuneInString(s); r != utf8.RuneError || size > 1 {
+			break
+		}
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+var (
+	// "12:30" or "1:02:03" in a title, whose colons yt-dlp turns into "_"
+	timestampRe = regexp.MustCompile(`[0-9]+(?::[0-9]+)+`)
+	// fullWidth is what yt-dlp puts in place of each character Windows forbids in a file name
+	fullWidth = strings.NewReplacer(`"`, "\uff02", "*", "\uff0a", ":", "\uff1a", "<", "\uff1c", ">", "\uff1e",
+		"?", "\uff1f", "|", "\uff5c", "/", "\u29f8", `\`, "\u29f9")
+)
+
+// breakMark stands for a line break while SanitiseTitle works, as yt-dlp's "\x00 " does, so
+// the rules for breaks can tell one from a plain space.
+const breakMark = "\x00 "
+
+// SanitiseTitle mirrors yt-dlp's sanitize_filename for a title field (not restricted, not an
+// id): colons in timestamps become "_", the characters Windows forbids become their full-width
+// look-alikes ("?" > "\uff1f", "/" > "\u29f8"), a line break becomes one space (a run of them
+// becomes one, and none is kept at either end, along with the spaces, "_" and "-" next to it),
+// other control characters go, and an empty result is "_".
+func SanitiseTitle(title string) string {
+	if title == "" {
+		return ""
+	}
+	title = timestampRe.ReplaceAllStringFunc(title, func(m string) string { return strings.ReplaceAll(m, ":", "_") })
+	title = fullWidth.Replace(title)
+	var b strings.Builder
+	for _, r := range title {
+		switch {
+		case r == '\n':
+			b.WriteString(breakMark)
+		case r < 32 || r == 127:
+		default:
+			b.WriteRune(r)
+		}
+	}
+	result := b.String()
+	for strings.Contains(result, breakMark+breakMark) {
+		result = strings.ReplaceAll(result, breakMark+breakMark, breakMark)
+	}
+	if strings.HasPrefix(result, breakMark) {
+		result = strings.TrimLeft(result, "\x00 _-")
+	}
+	if strings.HasSuffix(result, breakMark) {
+		result = strings.TrimRight(result, "\x00 _-")
+	}
+	result = strings.ReplaceAll(result, "\x00", "")
+	if result == "" {
+		return "_"
+	}
+	return result
 }
 
 // clipArgs returns the flags that cut a clip, or nil for the whole video. yt-dlp then fetches
@@ -287,7 +442,7 @@ func CommonFlags(cookies bool, tools Tools) []string {
 // they replace the single best audio stream, each kept as its own track, after a video-only
 // stream; if those ids can't be fetched the selector falls back to the normal one.
 func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, ffmpeg bool, tools Tools, dubs ...string) []string {
-	args := downloadPrefix(outDir, outputTemplate(opts), cookies, fragments, tools)
+	args := downloadPrefix(outDir, outputTemplate(opts, outDir), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
 
 	if opts.Kind == "audio" {
@@ -390,6 +545,10 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 	case chapters:
 		args = append(args, "--embed-chapters")
 	}
+	if chapters {
+		// The chapter titles, so the popup can say how many went in
+		args = append(args, "--print", "before_dl:"+ChaptersPrefix+"%(chapters.:.title)j")
+	}
 	if langTags {
 		// yt-dlp marks every merged audio track as default, so players could start on any
 		// language; only the first, the original, keeps it
@@ -402,18 +561,22 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 		args = append(args, "--embed-thumbnail")
 	}
 	if opts.EmbedSubs && opts.Kind == "video" && !opts.Clipped() {
-		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs")
+		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs",
+			// The languages fetched, for the popup's details. One object per track, since a plain
+			// ".name" would drop a track without a name and undercount
+			"--print", "before_dl:"+SubsPrefix+"%(requested_subtitles.:.{name,ext})j")
 	}
 	return args
 }
 
-// WorkTemplate names the file a size-limited job downloads, "Title [id].<tag>.source.<ext>",
-// where tag is unique to the job and a clip's label goes after the title as in
-// outputTemplate. The ".source" marker keeps it apart from finished downloads until the job
-// has checked its size (and re-encoded it when needed), and the tag stops two jobs for one
-// video sharing it.
-func WorkTemplate(tag string, opts JobOptions) string {
-	return "%(title)s" + opts.ClipLabel() + " [%(id)s]." + tag + ".source.%(ext)s"
+// WorkTemplate names the file a size-limited job downloads into outDir,
+// "Title [id].<tag>.source.<ext>", where tag is unique to the job and the title is cut, a
+// clip's label goes after it and a number prefix before it as in outputTemplate. The ".source"
+// marker keeps it apart from finished downloads until the job has checked its size (and
+// re-encoded it when needed), and the tag stops two jobs for one video sharing it.
+func WorkTemplate(tag string, opts JobOptions, outDir string) string {
+	label := opts.ClipLabel()
+	return templateText(opts.Prefix) + titleField(outDir, opts.Prefix+label) + label + " [%(id)s]." + tag + ".source.%(ext)s"
 }
 
 // codecsPrint reports the codecs of the file yt-dlp moved into place, so a size-limited job
@@ -427,7 +590,8 @@ func codecsPrint() []string {
 // under WorkTemplate. It is never used for a clip, whose size is unknown until it is cut.
 // ffmpeg is required (NeedsFfmpeg), so the file gets the same metadata as BuildArgs gives it.
 func BuildFitArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag, format string) []string {
-	args := downloadPrefix(outDir, WorkTemplate(tag, JobOptions{}), cookies, fragments, tools)
+	// A fit is never a clip, so only the number prefix carries over
+	args := downloadPrefix(outDir, WorkTemplate(tag, JobOptions{Prefix: opts.Prefix}, outDir), cookies, fragments, tools)
 	args = append(args, "-f", format, "--merge-output-format", "mp4")
 	args = append(args, codecsPrint()...)
 	args = append(args, MetadataArgs(opts)...)
@@ -441,7 +605,7 @@ func BuildFitArgs(opts JobOptions, url, outDir string, cookies bool, fragments i
 // re-encode copies tags and chapters across and replaces the stream summary with its own
 // (ConvertedSummary); a source kept as it is keeps the one yt-dlp wrote.
 func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragments int, tools Tools, tag string, height int) []string {
-	args := downloadPrefix(outDir, WorkTemplate(tag, opts), cookies, fragments, tools)
+	args := downloadPrefix(outDir, WorkTemplate(tag, opts, outDir), cookies, fragments, tools)
 	args = append(args, clipArgs(opts)...)
 	args = append(args,
 		"-f", "bv*+ba/b", "--merge-output-format", "mp4",
@@ -450,6 +614,48 @@ func BuildSourceArgs(opts JobOptions, url, outDir string, cookies bool, fragment
 	args = append(args, codecsPrint()...)
 	args = append(args, MetadataArgs(opts)...)
 	return append(args, "--", url)
+}
+
+// LoadInfoArgs turns a download command from BuildArgs, BuildFitArgs or BuildSourceArgs into
+// one that reads the video's -J JSON from path (--load-info-json) instead of extracting it
+// from the URL again, which saves yt-dlp's whole extraction (about 5 s for a YouTube video).
+// The "--" and URL ending is dropped, since yt-dlp ignores URLs next to --load-info-json and
+// warns about them. args without that ending come back unchanged.
+//
+// Every other flag works on the loaded JSON as on an extracted one: format selection and -S
+// run again over its "formats" (YouTube's sort order travels in it as _format_sort_fields),
+// --download-sections, the prints, --parse-metadata and the embeds read its fields, and
+// subtitles and thumbnails are fetched from the URLs it holds. Cookies and --ffmpeg-location
+// still come from the command. The format URLs in it expire (see LoadableInfo), so callers
+// load only JSON fetched shortly before.
+func LoadInfoArgs(args []string, path string) []string {
+	n := len(args)
+	if n < 2 || args[n-2] != "--" {
+		return args
+	}
+	return append(slices.Clone(args[:n-2]), "--load-info-json", path)
+}
+
+// LoadableInfo reports whether raw, a video's -J JSON, can be downloaded from with
+// LoadInfoArgs: a single video that has finished airing. A live, upcoming or just-ended
+// stream is left to the URL, since its formats can be generated while downloading (a
+// callable that -J cannot write out) and its manifests change as the stream goes on.
+func LoadableInfo(raw map[string]any) bool {
+	if raw == nil {
+		return false
+	}
+	if kind, ok := raw["_type"].(string); ok && kind != "video" {
+		return false
+	}
+	if truthy(raw["is_live"]) {
+		return false
+	}
+	switch raw["live_status"] {
+	case "is_live", "is_upcoming", "post_live":
+		return false
+	}
+	formats, _ := raw["formats"].([]any)
+	return len(formats) > 0
 }
 
 // summaryArgs writes a readable stream summary to the comment tag, which Explorer's Details tab
@@ -708,6 +914,46 @@ type Info struct {
 	Qualities  []Quality   `json:"qualities"`
 	EntryCount *int        `json:"entry_count"`
 	Entries    []InfoEntry `json:"entries"`
+	// Extras is what a video has to embed besides its streams; nil for a playlist
+	Extras *Extras `json:"extras,omitempty"`
+}
+
+// Extras lists a video's subtitles, dubs and chapters, so the panel can grey out the boxes
+// that would add nothing.
+type Extras struct {
+	// Subtitles are the uploader's subtitle languages by name, sorted, without live chat
+	Subtitles []string `json:"subtitles"`
+	// Dubs are the audio languages a dubbed download keeps (see DubbedAudio), original
+	// first; empty when there is no recorded dub
+	Dubs []string `json:"dubs"`
+	// Chapters is how many chapters the video has
+	Chapters int `json:"chapters"`
+}
+
+// ExtrasOf reads a video's Extras from raw yt-dlp JSON. Subtitles are what --sub-langs
+// SubtitleLangs fetches: the "subtitles" map, keyed by language code, never the automatic
+// captions. A track without a name shows its code.
+func ExtrasOf(raw map[string]any) *Extras {
+	extras := &Extras{Subtitles: []string{}, Dubs: TrackLanguages(raw, DubbedAudio(raw, "mp4"))}
+	subs, _ := raw["subtitles"].(map[string]any)
+	for code, tracks := range subs {
+		if code == "live_chat" {
+			continue
+		}
+		name := code
+		if list, _ := tracks.([]any); len(list) > 0 {
+			if first, _ := list[0].(map[string]any); first != nil {
+				if n, _ := first["name"].(string); strings.TrimSpace(n) != "" {
+					name = strings.TrimSpace(n)
+				}
+			}
+		}
+		extras.Subtitles = append(extras.Subtitles, name)
+	}
+	slices.Sort(extras.Subtitles)
+	chapters, _ := raw["chapters"].([]any)
+	extras.Chapters = len(chapters)
+	return extras
 }
 
 // truthy reports whether a decoded JSON value is set: false, null, 0, "" and empty arrays or
@@ -770,6 +1016,16 @@ func asInt(v any) (int, bool) {
 	return 0, false
 }
 
+// PlaylistCount returns the "playlist_count" of a playlist or channel listing, the size of the
+// whole list however few entries were fetched, or 0 when yt-dlp gave none.
+func PlaylistCount(info map[string]any) int {
+	n, ok := asInt(info["playlist_count"])
+	if !ok || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // sizeOf returns `fmt.get("filesize") or fmt.get("filesize_approx") or 0`.
 func sizeOf(format map[string]any) float64 {
 	for _, key := range []string{"filesize", "filesize_approx"} {
@@ -817,6 +1073,7 @@ func SummariseInfo(raw map[string]any, kind string) Info {
 	if kind == KindVideo {
 		formats, _ := raw["formats"].([]any)
 		summary.Qualities = qualities(formats)
+		summary.Extras = ExtrasOf(raw)
 		return summary
 	}
 
@@ -964,6 +1221,12 @@ type ParseUpdate struct {
 	Filepath   string
 	// Format is the format yt-dlp picked, from the FormatPrefix print; nil on other lines
 	Format *StreamFormat
+	// Subtitles are the subtitle languages being embedded, from the SubsPrefix print: nil on
+	// other lines, empty when the video has none
+	Subtitles []string
+	// Chapters is how many chapters are being embedded, from the ChaptersPrefix print; nil on
+	// other lines
+	Chapters *int
 }
 
 // StreamFormat is the format yt-dlp picked for a download, as the popup's details show it.
@@ -1038,6 +1301,29 @@ func parseStreamFormat(payload string) *StreamFormat {
 		f.SizeApprox = f.Filesize > 0
 	}
 	return f
+}
+
+// textList reads a SubsPrefix or ChaptersPrefix payload as a non-nil slice of names: a JSON
+// list of strings (chapter titles) or of objects with a "name" (subtitle tracks). yt-dlp
+// prints "[]" or "NA" when the video has none, which read as empty. An entry with no name is
+// kept as "Unnamed", so the count stays right.
+func textList(payload string) []string {
+	names := []string{}
+	var list []any
+	if json.Unmarshal([]byte(strings.TrimSpace(payload)), &list) != nil {
+		return names
+	}
+	for _, item := range list {
+		name, _ := item.(string)
+		if track, ok := item.(map[string]any); ok {
+			name, _ = track["name"].(string)
+		}
+		if name = strings.TrimSpace(name); name == "" {
+			name = "Unnamed"
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // HasProgress reports whether the update carries percent, speed or ETA, in which case the job's
@@ -1168,6 +1454,13 @@ func (p *OutputParser) Feed(rawLine string) *ParseUpdate {
 			return &ParseUpdate{Format: format}
 		}
 		return nil
+	}
+	if strings.HasPrefix(line, SubsPrefix) {
+		return &ParseUpdate{Subtitles: textList(line[len(SubsPrefix):])}
+	}
+	if strings.HasPrefix(line, ChaptersPrefix) {
+		count := len(textList(line[len(ChaptersPrefix):]))
+		return &ParseUpdate{Chapters: &count}
 	}
 	if strings.HasPrefix(line, ChannelPrefix) {
 		if channel := strings.TrimSpace(line[len(ChannelPrefix):]); channel != "" && channel != "NA" {

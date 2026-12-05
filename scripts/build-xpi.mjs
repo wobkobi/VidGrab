@@ -1,12 +1,14 @@
 // Package the add-on as an unsigned dist/vidgrab-<version>.<build>.xpi for local installs.
-// Usage: node scripts/build-xpi.mjs
+// Usage: node scripts/build-xpi.mjs [--version 2.14.0.24]
 //
 // Regular Firefox only installs signed add-ons. This file installs in Firefox Developer Edition,
 // Nightly or ESR once xpinstall.signatures.required is false in about:config.
 //
 // Each build adds a build number as a fourth version part (2.6.1.1, 2.6.1.2, ...), so Firefox
 // shows which build is installed and treats every new one as an update. The count lives in
-// dist/xpi-build.json and starts again at 1 when the manifest version changes.
+// dist/xpi-build.json and starts again at 1 when the manifest version changes. --version stamps
+// a given version instead and leaves the count alone; the dev build workflow passes one so each
+// dev build outranks the last.
 import { execSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,8 +35,15 @@ function lastBuild(version) {
   }
 }
 
+const flag = process.argv.indexOf("--version");
+const given = flag === -1 ? null : process.argv[flag + 1];
+// Firefox versions here are up to four dot-separated numbers
+if (given !== null && !/^\d+(\.\d+){0,3}$/.test(given ?? "")) {
+  console.error("--version needs a version such as 2.14.0.24");
+  process.exit(1);
+}
 const build = lastBuild(manifest.version) + 1;
-const version = `${manifest.version}.${build}`;
+const version = given ?? `${manifest.version}.${build}`;
 const name = `vidgrab-${version}.xpi`;
 
 // Build from a copy, so the stamped version never touches extension/manifest.json
@@ -52,5 +61,5 @@ try {
 } finally {
   rmSync(staging, { recursive: true, force: true });
 }
-writeFileSync(counterFile, JSON.stringify({ version: manifest.version, build }, null, 2));
+if (given === null) writeFileSync(counterFile, JSON.stringify({ version: manifest.version, build }, null, 2));
 console.log(`Built ${join(dist, name)}`);

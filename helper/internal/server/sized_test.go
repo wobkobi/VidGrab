@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,15 @@ func outputPath(argv []string) string {
 	return argAfter(argv, "-o")
 }
 
+// titleFieldRe matches the cut title field core puts in -o templates, "%(title).150B".
+var titleFieldRe = regexp.MustCompile(`%\(title\)\.\d+B`)
+
+// fillTemplate resolves an -o template the way yt-dlp would for one video.
+func fillTemplate(template, title, id, ext string) string {
+	template = titleFieldRe.ReplaceAllLiteralString(template, title)
+	return strings.NewReplacer("%(id)s", id, "%(ext)s", ext).Replace(template)
+}
+
 func (f *sizedFakes) start(argv []string) *fakeProc {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,7 +142,7 @@ func (f *sizedFakes) start(argv []string) *fakeProc {
 	}
 	// yt-dlp: resolve the -o template for the clip and write the file
 	template := outputPath(argv)
-	path := strings.NewReplacer("%(title)s", "Clip", "%(id)s", "jNQXAC9IVRw", "%(ext)s", "mp4").Replace(template)
+	path := fillTemplate(template, "Clip", "jNQXAC9IVRw", "mp4")
 	if err := os.WriteFile(path, make([]byte, f.downloadSize), 0o644); err != nil {
 		f.t.Error(err)
 	}
@@ -149,11 +159,11 @@ func sizedQueue(t *testing.T, info string, encoder string, sizes ...int) (*JobQu
 	fakes := &sizedFakes{t: t, dir: dir, sizes: sizes, downloadSize: overLimit, codecs: "avc1.4d401f mp4a.40.2"}
 	starter := &fakeStarter{byArgs: fakes.start}
 	q := makeQueue(t, dir, starter, func(c *QueueConfig) {
-		c.VideoInfo = func(context.Context, string) (map[string]any, error) {
+		c.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
 			fakes.mu.Lock()
 			fakes.infoCalls++
 			fakes.mu.Unlock()
-			return rawInfo(t, info), nil
+			return rawInfo(t, info), time.Time{}, nil
 		}
 		c.Encoder = func(context.Context, string) string { return encoder }
 	})
@@ -234,6 +244,38 @@ func TestSizedJobThatFitsDownloadsExactFormats(t *testing.T) {
 	}
 	if exists(source) || fileSize(t, final) != 900_000 {
 		t.Fatal("working file not moved to the final name")
+	}
+}
+
+func TestSizedJobDownloadsFromItsFetchedInfo(t *testing.T) {
+	for _, tc := range []struct {
+		name, info string
+		download   int
+		format     string
+	}{
+		{"fit", clipInfo, 900_000, "135+140"},
+		{"source", bigClipInfo, 600_000, "bv*+ba/b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withChildTemp(t)
+			q, starter, fakes := sizedQueue(t, tc.info, "libx264", 999_000)
+			fakes.set(func(f *sizedFakes) { f.downloadSize = tc.download })
+			var fetches atomic.Int32
+			q.videoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+				fetches.Add(1)
+				return rawInfo(t, tc.info), time.Now(), nil
+			}
+			id := create(t, q, watchURL(videos[0]), sizedOptions(1))
+			waitFor(t, func() bool { return status(t, q, id) == "complete" && q.WaitIdle(0) })
+			proc := starter.proc(0)
+			path := proc.argAfter("--load-info-json")
+			if fetches.Load() != 1 || path == "" || slices.Contains(proc.args, watchURL(videos[0])) || proc.argAfter("-f") != tc.format {
+				t.Fatalf("%d fetches, args %v", fetches.Load(), proc.args)
+			}
+			if exists(path) {
+				t.Fatalf("info file %s left behind", path)
+			}
+		})
 	}
 }
 
@@ -399,7 +441,9 @@ func TestSizedJobRetryUnderHardwareThresholdUsesX264(t *testing.T) {
 	// 1309 is under 1500, so it runs on libx264
 	q, starter, fakes := hardwareQueue(t, 3_300_000, 900_000)
 	info := strings.Replace(bigClipInfo, `"duration": 30`, `"duration": 14`, 1)
-	q.videoInfo = func(context.Context, string) (map[string]any, error) { return rawInfo(t, info), nil }
+	q.videoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+		return rawInfo(t, info), time.Time{}, nil
+	}
 	id := create(t, q, watchURL(videos[0]), sizedOptions(3))
 	waitFor(t, func() bool { return status(t, q, id) == "complete" })
 	procs := starter.all()
@@ -582,8 +626,8 @@ func TestSizedJobTooLong(t *testing.T) {
 func TestSizedJobInfoFailure(t *testing.T) {
 	starter := newBlockingStarter()
 	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
-		c.VideoInfo = func(context.Context, string) (map[string]any, error) {
-			return nil, &core.YtDlpError{Message: "Video unavailable", Detail: "ERROR: Video unavailable"}
+		c.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+			return nil, time.Time{}, &core.YtDlpError{Message: "Video unavailable", Detail: "ERROR: Video unavailable"}
 		}
 	})
 	id := create(t, q, watchURL(videos[0]), sizedOptions(10))
@@ -607,11 +651,11 @@ func TestSizedJobStopDuringInfoFetchIsImmediate(t *testing.T) {
 			fetching := make(chan struct{}, 1)
 			ended := make(chan error, 1)
 			q := makeQueue(t, t.TempDir(), newBlockingStarter(), withConcurrency(1), func(c *QueueConfig) {
-				c.VideoInfo = func(ctx context.Context, _ string) (map[string]any, error) {
+				c.VideoInfo = func(ctx context.Context, _ string, _ bool) (map[string]any, time.Time, error) {
 					fetching <- struct{}{}
 					<-ctx.Done()
 					ended <- ctx.Err()
-					return nil, ctx.Err()
+					return nil, time.Time{}, ctx.Err()
 				}
 			})
 			id := create(t, q, watchURL(videos[0]), sizedOptions(10))

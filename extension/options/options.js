@@ -8,6 +8,7 @@ const testButton = document.getElementById("test");
 const ffmpegHint = document.getElementById("ffmpeg-hint");
 const sizeHint = document.getElementById("size-hint");
 const customSizeLabel = document.getElementById("max-size-custom");
+const browseButton = document.getElementById("browse-folder");
 
 const DEFAULT_FIELDS = ["kind", "quality", "codec", "container", "audio_format", "audio_bitrate"];
 const SELECTOR_FIELDS = ["watchContainer", "watchInsertion", "shortsBar"];
@@ -29,6 +30,7 @@ const SELECT_OPTIONS = {
   max_size: constants.MAX_SIZES,
   preset: constants.DOWNLOAD_PRESETS,
   watchInsertion: constants.WATCH_INSERTIONS,
+  file_exists: constants.FILE_EXISTS,
 };
 
 // ffmpeg availability from the last health check; null until known.
@@ -81,6 +83,7 @@ function buildMetadataChecks() {
     input.name = key;
     const hint = document.createElement("span");
     hint.className = "hint";
+    hint.id = `${key}-hint`;
     hint.textContent = title;
     const text = document.createElement("span");
     text.append(label, hint);
@@ -92,21 +95,43 @@ function buildMetadataChecks() {
 }
 
 /**
- * The metadata boxes as METADATA keys mapped to booleans.
+ * The metadata boxes as METADATA keys mapped to booleans. A box greyed out by the type or max
+ * size shows unticked, but its choice is kept in data-wanted and saved as it was.
  * @returns {object} Current choices.
  */
 function metadataChoices() {
-  return Object.fromEntries(constants.METADATA.map(({key}) => [key, field(key).checked]));
+  return Object.fromEntries(constants.METADATA.map(({key}) => [key, boxWanted(field(key))]));
 }
 
 /**
- * Put the preset select on the preset the whole default download matches, or Custom. An
- * invalid custom size counts as no size, which matches no sized preset.
+ * Whether a metadata box is chosen, counting the kept choice of a greyed-out one.
+ * @param {HTMLInputElement} box - A metadata checkbox.
+ * @returns {boolean} The choice.
+ */
+function boxWanted(box) {
+  return box.disabled ? box.dataset.wanted === "true" : box.checked;
+}
+
+/**
+ * Set a metadata box's choice, kept in data-wanted while the box is greyed out.
+ * @param {HTMLInputElement} box - A metadata checkbox.
+ * @param {boolean} on - The choice.
+ */
+function setBox(box, on) {
+  box.dataset.wanted = String(on);
+  box.checked = on && !box.disabled;
+}
+
+/**
+ * Put the preset select on the preset the whole default download matches, or Custom. A Custom
+ * size still waiting for a valid number counts as sized (1 MB, which no preset uses), as the
+ * greyed boxes and the MP4 container already show it.
  */
 function syncPreset() {
-  const options = {max_size_mb: constants.maxSizeValue(field("max_size").value, field("max_size_custom").value) || 0, ...metadataChoices()};
+  const size = constants.maxSizeValue(field("max_size").value, field("max_size_custom").value);
+  const options = {max_size_mb: size === null ? constants.LIMITS.max_size_mb.min : size, ...metadataChoices()};
   for (const key of DEFAULT_FIELDS) options[key] = field(key).value;
-  field("preset").value = constants.downloadPreset(options);
+  field("preset").value = constants.presetMatch(options);
 }
 
 /**
@@ -128,7 +153,7 @@ function applyPreset(value) {
       field("max_size").value = constants.maxSizeChoice(on);
       field("max_size_custom").value = "";
     } else if (key.startsWith("embed_")) {
-      field(key).checked = on;
+      setBox(field(key), on);
     } else {
       field(key).value = on;
     }
@@ -160,15 +185,75 @@ function updateDependentFields() {
   customSizeLabel.hidden = choice !== constants.MAX_SIZE_CUSTOM;
   sizeHint.hidden = !sized;
 
-  const needs = constants.NEEDS_FFMPEG({
-    kind,
-    quality: field("quality").value,
-    audio_format: field("audio_format").value,
-    max_size_mb: choice === "0" ? 0 : 1,
-  });
+  // Grey out the boxes the type or max size rules out, as the panel does, keeping the choice
+  const blockedBy = {kind, max_size_mb: sized ? 1 : 0};
+  for (const {key, title} of constants.METADATA) {
+    const box = field(key);
+    const wanted = boxWanted(box);
+    const reason = constants.metadataBlocked(key, blockedBy);
+    box.disabled = Boolean(reason);
+    setBox(box, wanted);
+    document.getElementById(`${key}-hint`).textContent = reason ? `${title}. ${reason}.` : title;
+    box.closest(".check").classList.toggle("off", Boolean(reason));
+  }
+
+  const needs =
+    constants.NEEDS_FFMPEG({
+      kind,
+      quality: field("quality").value,
+      audio_format: field("audio_format").value,
+      max_size_mb: choice === "0" ? 0 : 1,
+    }) || constants.METADATA.some(({key}) => field(key).checked);
   ffmpegHint.hidden = !(needs && hasFfmpeg === false);
   ffmpegHint.textContent =
-    "ffmpeg was not found. This default needs it (MP3, video above 720p, or a max size); install ffmpeg or pick 720p, M4A and no max size.";
+    "ffmpeg was not found. This default needs it (MP3, video above 720p, a max size or an embed). The helper sets ffmpeg up by itself; check the toolbar popup for setup errors, or pick 720p, M4A, no max size and no embeds.";
+}
+
+/**
+ * Describe the chosen "When a file already exists" behaviour under its select.
+ */
+function updateFileExistsHint() {
+  const choice = constants.FILE_EXISTS.find((item) => item.value === field("file_exists").value);
+  document.getElementById("file-exists-hint").textContent = choice ? choice.title : "";
+}
+
+/**
+ * Show the file settings only to a helper that applies them. While no helper has answered they
+ * stay, since a helper that starts later gets them with each download.
+ * @param {object|null} health - The helper's /health body, or null when it isn't running.
+ */
+function showFileHandling(health) {
+  const supported = !health || health.file_handling === true;
+  for (const node of document.querySelectorAll(".needs-file-handling")) node.hidden = !supported;
+  document.getElementById("file-handling-hint").hidden = supported;
+  browseButton.hidden = !(health && health.pick_folder === true);
+}
+
+/**
+ * Ask the helper for its folder window and put the chosen folder in the field. Closing the
+ * window changes nothing; Save still applies the choice.
+ */
+async function browseFolder() {
+  browseButton.disabled = true;
+  setStatus(saveStatus, "Choose a folder in the window that opened.");
+  let res;
+  try {
+    res = await browser.runtime.sendMessage({type: "pickFolder"});
+  } catch (err) {
+    res = {ok: false, error: err.message};
+  }
+  browseButton.disabled = false;
+  if (!res || !res.ok) {
+    setStatus(saveStatus, `Could not open the folder window: ${(res && res.error) || "no response"}`, "bad");
+    return;
+  }
+  const path = res.data && typeof res.data.path === "string" ? res.data.path : "";
+  if (!path) {
+    setStatus(saveStatus, "");
+    return;
+  }
+  field("download_dir").value = path;
+  setStatus(saveStatus, "Unsaved changes");
 }
 
 /**
@@ -181,12 +266,19 @@ function fillForm(settings) {
   const size = settings.defaults.max_size_mb;
   field("max_size").value = constants.maxSizeChoice(size);
   field("max_size_custom").value = field("max_size").value === constants.MAX_SIZE_CUSTOM ? String(size) : "";
-  for (const {key} of constants.METADATA) field(key).checked = settings.defaults[key] === true;
+  for (const {key} of constants.METADATA) {
+    field(key).disabled = false;
+    setBox(field(key), settings.defaults[key] === true);
+  }
   for (const key of SELECTOR_FIELDS) field(key).value = settings.selectors[key];
   for (const key of Object.keys(NUMBER_FIELDS)) field(key).value = settings[key];
   field("cookies").checked = settings.cookies;
   field("notifications").checked = settings.notifications;
   field("auto_update").checked = settings.auto_update;
+  field("file_exists").value = settings.file_exists;
+  field("number_prefix").checked = settings.number_prefix;
+  field("download_dir").value = settings.download_dir;
+  updateFileExistsHint();
   updateDependentFields();
   syncPreset();
 }
@@ -213,6 +305,10 @@ function readForm() {
     return {error: `Custom max size must be a whole number of MB from ${min} to ${max}.`};
   }
   defaults.max_size_mb = maxSize;
+  const downloadDir = constants.parseFolder(field("download_dir").value);
+  if (downloadDir === null) {
+    return {error: `Download folder must be a full path without "..", such as D:\\Videos, or blank for your Downloads folder.`};
+  }
   Object.assign(defaults, metadataChoices());
   const selectors = {};
   for (const key of SELECTOR_FIELDS) selectors[key] = field(key).value.trim();
@@ -233,6 +329,9 @@ function readForm() {
       cookies: field("cookies").checked,
       notifications: field("notifications").checked,
       auto_update: field("auto_update").checked,
+      file_exists: field("file_exists").value,
+      number_prefix: field("number_prefix").checked,
+      download_dir: downloadDir,
     }),
   };
 }
@@ -294,6 +393,7 @@ async function testBackend() {
   if (!res.data.reachable || !health) {
     hasFfmpeg = null;
     updateDependentFields();
+    showFileHandling(null);
     setStatus(
       testStatus,
       res.data.error || "Helper not running. Download the VidGrab helper, run it once, then restart Firefox.",
@@ -303,18 +403,23 @@ async function testBackend() {
   }
   hasFfmpeg = Boolean(health.ffmpeg);
   updateDependentFields();
+  showFileHandling(health);
   const parts = [
     `Backend v${health.version} running`,
     `yt-dlp ${health.yt_dlp_version}${health.update_available ? ` (update to ${health.yt_dlp_latest} available)` : ""}`,
-    health.ffmpeg ? "ffmpeg found" : "ffmpeg missing: MP3, video above 720p and max size are unavailable",
+    health.ffmpeg ? "ffmpeg found" : constants.FFMPEG_MISSING,
   ];
   setStatus(testStatus, parts.join(" · "), health.ffmpeg ? "ok" : "bad");
 }
 
 form.addEventListener("change", (event) => {
-  if (["kind", "quality", "audio_format", "max_size"].includes(event.target.id)) updateDependentFields();
+  if (["kind", "quality", "audio_format", "max_size"].includes(event.target.id) || event.target.id.startsWith("embed_")) {
+    if (event.target.id.startsWith("embed_")) setBox(event.target, event.target.checked);
+    updateDependentFields();
+  }
   if (event.target.id === "max_size" && event.target.value === constants.MAX_SIZE_CUSTOM) field("max_size_custom").focus();
   if (event.target.id === "preset") applyPreset(event.target.value);
+  if (event.target.id === "file_exists") updateFileExistsHint();
   syncPreset();
   setStatus(saveStatus, "Unsaved changes");
 });
@@ -329,8 +434,10 @@ form.addEventListener("submit", (event) => {
   persist(settings, "Saved.");
 });
 
+// Fills the form only, like Reset selectors, so Save is still the step that changes anything
 document.getElementById("reset").addEventListener("click", () => {
-  persist(constants.mergeSettings(undefined), "Defaults restored.");
+  fillForm(constants.mergeSettings(undefined));
+  setStatus(saveStatus, "Defaults loaded. Save to apply.");
 });
 
 document.getElementById("reset-selectors").addEventListener("click", () => {
@@ -339,8 +446,10 @@ document.getElementById("reset-selectors").addEventListener("click", () => {
 });
 
 testButton.addEventListener("click", testBackend);
+browseButton.addEventListener("click", browseFolder);
 
 populateSelects();
+for (const option of field("preset").options) option.title = constants.presetSummary(option.value);
 buildMetadataChecks();
 document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
 load().then(testBackend);

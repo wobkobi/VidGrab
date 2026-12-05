@@ -115,11 +115,26 @@ func (f *fakeFetcher) recorded() []fetchCall {
 	return append([]fetchCall(nil), f.calls...)
 }
 
-// fakeTools reports a settable setup state.
+// listings returns the recorded playlist and channel listings, leaving out the single videos
+// the queue reads ahead while earlier jobs download.
+func (f *fakeFetcher) listings() []fetchCall {
+	var flat []fetchCall
+	for _, call := range f.recorded() {
+		if call.flat {
+			flat = append(flat, call)
+		}
+	}
+	return flat
+}
+
+// fakeTools reports a settable setup state. ytdlpOnly serves yt-dlp without ffmpeg, as a
+// setup whose ffmpeg step failed does; starts counts Start calls.
 type fakeTools struct {
-	mu     sync.Mutex
-	status system.ToolsStatus
-	ready  bool
+	mu        sync.Mutex
+	status    system.ToolsStatus
+	ready     bool
+	ytdlpOnly bool
+	starts    int
 }
 
 func readyTools() *fakeTools {
@@ -135,10 +150,26 @@ func (f *fakeTools) Status() system.ToolsStatus {
 func (f *fakeTools) Paths() (string, string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.ready {
+	if !f.ready && !f.ytdlpOnly {
 		return "", "", false
 	}
 	return "yt-dlp", "", true
+}
+
+func (f *fakeTools) FfmpegReady() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready
+}
+
+// Start moves a failed setup back to installing, as system.Tools.Start does.
+func (f *fakeTools) Start() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts++
+	if f.status.State == system.ToolsError {
+		f.status = system.ToolsStatus{State: system.ToolsInstalling, Step: "Preparing"}
+	}
 }
 
 func (f *fakeTools) set(status system.ToolsStatus, ready bool) {
@@ -538,6 +569,51 @@ func TestHealthReportsToolsSetup(t *testing.T) {
 	}
 }
 
+func TestSetupRetry(t *testing.T) {
+	e := newEnv(t)
+	if body := e.get("/health").json(t); body["setup_retry"] != true {
+		t.Fatalf("setup_retry = %v", body["setup_retry"])
+	}
+	// A setup that is ready (or running) is left alone
+	resp := e.post("/setup", nil)
+	expectStatus(t, resp, 200)
+	if tools := resp.json(t)["tools"].(map[string]any); tools["state"] != "ready" || e.tools.starts != 0 {
+		t.Fatalf("tools %v after %d starts", tools, e.tools.starts)
+	}
+
+	e.tools.set(system.ToolsStatus{State: system.ToolsError, Error: core.SetupFailed, Detail: "the archive has no ffprobe.exe"}, false)
+	if tools := e.get("/health").json(t)["tools"].(map[string]any); tools["detail"] != "the archive has no ffprobe.exe" {
+		t.Fatalf("tools %v", tools)
+	}
+	resp = e.post("/setup", nil)
+	expectStatus(t, resp, 200)
+	if tools := resp.json(t)["tools"].(map[string]any); tools["state"] != "installing" || e.tools.starts != 1 {
+		t.Fatalf("tools %v after %d starts", tools, e.tools.starts)
+	}
+}
+
+func TestYtdlpWorksWhenOnlyFfmpegSetupFailed(t *testing.T) {
+	// The default ffmpeg check, which follows the tools
+	e := newEnv(t, func(_ *testEnv, c *Config) { c.Ffmpeg = nil })
+	e.tools.set(system.ToolsStatus{State: system.ToolsError, Error: core.SetupFailed}, false)
+	e.tools.mu.Lock()
+	e.tools.ytdlpOnly = true
+	e.tools.mu.Unlock()
+
+	body := e.get("/health").json(t)
+	if body["ffmpeg"] != false || body["tools"].(map[string]any)["state"] != "error" {
+		t.Fatalf("health %s", e.get("/health").body)
+	}
+	expectStatus(t, e.get(infoURL(videoURL)), 200)
+	resp := e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "video", "quality": "720"}})
+	expectStatus(t, resp, 202)
+	resp = e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "video", "quality": "best"}})
+	expectStatus(t, resp, 422)
+	if resp.json(t)["error"] != "This download needs ffmpeg" {
+		t.Fatalf("body %s", resp.body)
+	}
+}
+
 func TestInfoVideoAndCache(t *testing.T) {
 	e := newEnv(t)
 	first := e.get(infoURL("https://youtu.be/jNQXAC9IVRw"))
@@ -692,7 +768,7 @@ func TestCreatePlaylistReusesCachedListing(t *testing.T) {
 	e.get(infoURL(playlistURL))
 	expectStatus(t, e.post("/jobs", map[string]any{"url": playlistURL}), 202)
 	expectStatus(t, e.post("/jobs", map[string]any{"url": playlistURL, "items": "2"}), 202)
-	if n := len(e.fetcher.recorded()); n != 1 {
+	if n := len(e.fetcher.listings()); n != 1 {
 		t.Fatalf("%d fetches, want 1", n)
 	}
 }
@@ -711,7 +787,7 @@ func TestCreatePlaylistListsOnlyItemsInRange(t *testing.T) {
 		t.Fatalf("info %v", body)
 	}
 	want := []fetchCall{{playlistURL, true, "1,3"}, {playlistURL, true, "1-1001"}, {playlistURL, true, "1-201"}}
-	if calls := e.fetcher.recorded(); !slices.Equal(calls, want) {
+	if calls := e.fetcher.listings(); !slices.Equal(calls, want) {
 		t.Fatalf("calls %v", calls)
 	}
 }
@@ -902,6 +978,36 @@ func TestClearFinished(t *testing.T) {
 	expectStatus(t, e.do("DELETE", "/jobs?finished=yes", nil, nil), 200)
 }
 
+func TestRemoveJob(t *testing.T) {
+	e := newEnv(t)
+	if body := e.get("/health").json(t); body["remove_job"] != true {
+		t.Fatalf("remove_job = %v", body["remove_job"])
+	}
+	id := e.createJob(map[string]any{"url": videoURL})
+	waitFor(t, func() bool { return e.starter.count() == 1 })
+	active := e.do("DELETE", "/jobs/"+id, nil, nil)
+	expectStatus(t, active, 409)
+	if active.json(t)["error"] != "Cannot remove a downloading download" {
+		t.Fatalf("body %s", active.body)
+	}
+	expectStatus(t, e.post("/jobs/"+id+"/cancel", nil), 200)
+	if !e.queue.WaitIdle(3 * time.Second) {
+		t.Fatal("runner still alive")
+	}
+	resp := e.do("DELETE", "/jobs/"+id, nil, nil)
+	if string(resp.body) != "{\"removed\":1}\n" {
+		t.Fatalf("body %q", resp.body)
+	}
+	if string(e.get("/jobs").body) != "{\"jobs\":[]}\n" {
+		t.Fatalf("jobs %s", e.get("/jobs").body)
+	}
+	missing := e.do("DELETE", "/jobs/"+id, nil, nil)
+	expectStatus(t, missing, 404)
+	if missing.json(t)["error"] != "Download not found" {
+		t.Fatalf("body %s", missing.body)
+	}
+}
+
 // Settings and update
 
 func TestPutSettingsPartialAndPersisted(t *testing.T) {
@@ -1016,9 +1122,155 @@ func TestUpdateInstallsAndClearsInfoCache(t *testing.T) {
 	if string(resp.body) != "{\"updated\":true,\"version\":\"2026.11.01\"}\n" {
 		t.Fatalf("body %s", resp.body)
 	}
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("the update should clear the video's full info")
+	}
 	e.get(infoURL(videoURL))
 	if n := len(e.fetcher.recorded()); n != 2 {
 		t.Fatalf("%d fetches; the update should clear the /info cache", n)
+	}
+}
+
+func TestInfoThenJobsLoadTheFetchedInfo(t *testing.T) {
+	withChildTemp(t)
+	e := newEnv(t, withFinishingProcs())
+	e.get(infoURL(videoURL))
+	plain := e.createJob(map[string]any{"url": videoURL})
+	waitFor(t, func() bool { return e.jobStatus(plain) == "complete" })
+	// A size-limited job needs the formats, and gets them from the same fetch
+	sized := e.createJob(map[string]any{"url": videoURL, "options": map[string]any{"max_size_mb": 10}})
+	waitFor(t, func() bool { return e.starter.count() == 2 })
+	if calls := e.fetcher.recorded(); !slices.Equal(calls, []fetchCall{{videoURL, false, ""}}) {
+		t.Fatalf("calls %v", calls)
+	}
+	for i, id := range []string{plain, sized} {
+		if args := e.starter.proc(i).args; !slices.Contains(args, "--load-info-json") || slices.Contains(args, videoURL) {
+			t.Fatalf("job %s args %v", id, args)
+		}
+	}
+}
+
+func TestReadAheadStaysOutOfThePanelCache(t *testing.T) {
+	// Two downloads take the two slots, so the third video is read ahead
+	e := newEnv(t)
+	noSettle(e.queue)
+	e.starter.setFactory(func() *fakeProc { return newFakeProc([]string{progressLine}, 0, true) })
+	e.get(infoURL(videoURL))
+	for _, id := range videos[1:] {
+		e.createJob(map[string]any{"url": watchURL(id)})
+	}
+	third := watchURL(videos[3])
+	waitFor(t, func() bool { return slices.Contains(e.fetcher.recorded(), fetchCall{third, false, ""}) })
+	waitFor(t, func() bool { return len(held(e.queue)) == 1 })
+	if _, _, ok := e.server.cachedVideo(third, false); ok {
+		t.Fatal("the read ahead went into the panel's cache")
+	}
+	if _, _, ok := e.server.cachedVideo(videoURL, false); !ok {
+		t.Fatal("the panel's entry was pushed out")
+	}
+}
+
+func TestJobFetchIsKeptForTheNextJob(t *testing.T) {
+	withChildTemp(t)
+	e := newEnv(t, withFinishingProcs())
+	// A size-limited job fetches the full info; a second download of the video reuses it, title
+	// included
+	first := e.createJob(map[string]any{"url": videoURL, "options": map[string]any{"max_size_mb": 10}})
+	waitFor(t, func() bool { return e.starter.count() == 1 })
+	resp := e.post("/jobs", map[string]any{"url": videoURL, "options": map[string]any{"kind": "audio"}})
+	expectStatus(t, resp, 202)
+	job := resp.json(t)["jobs"].([]any)[0].(map[string]any)
+	waitFor(t, func() bool { return e.starter.count() == 2 })
+	if job["title"] != "Me at the zoo" || len(e.fetcher.recorded()) != 1 {
+		t.Fatalf("job %v after %s, calls %v", job, first, e.fetcher.recorded())
+	}
+	if args := e.starter.proc(1).args; !slices.Contains(args, "--load-info-json") {
+		t.Fatalf("args %v", args)
+	}
+}
+
+func TestVideoCacheBoundsAndExpiry(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now()
+	url := func(i int) string { return fmt.Sprintf("https://www.youtube.com/watch?v=v%010d", i) }
+	for i := range VideoCacheMax + 1 {
+		e.server.rememberVideo(url(i), false, videoRaw(), now.Add(time.Duration(i)*time.Second), 0)
+	}
+	e.server.cacheMu.Lock()
+	kept := len(e.server.videos)
+	e.server.cacheMu.Unlock()
+	if kept != VideoCacheMax {
+		t.Fatalf("%d kept, want %d", kept, VideoCacheMax)
+	}
+	if _, _, ok := e.server.cachedVideo(url(0), false); ok {
+		t.Fatal("the oldest entry was not the one dropped")
+	}
+	if raw, at, ok := e.server.cachedVideo(url(VideoCacheMax), false); !ok || raw["title"] != "Me at the zoo" || !at.Equal(now.Add(VideoCacheMax*time.Second)) {
+		t.Fatalf("newest entry %v %v %v", raw, at, ok)
+	}
+
+	// An entry past its time is neither answered nor kept
+	e.server.rememberVideo(videoURL, false, videoRaw(), now.Add(-VideoCacheTTL), 0)
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("an expired entry answered")
+	}
+	e.server.cacheMu.Lock()
+	_, held := e.server.videos[videoKey{videoURL, false}]
+	e.server.cacheMu.Unlock()
+	if held {
+		t.Fatal("an expired entry is still held")
+	}
+
+	// Keyed on cookies, like the /info cache
+	e.server.rememberVideo(videoURL, false, videoRaw(), now, 0)
+	if e.server.cachedTitle(videoURL) != "Me at the zoo" {
+		t.Fatal("no title from the full info")
+	}
+	if _, _, ok := e.server.cachedVideo(videoURL, true); ok {
+		t.Fatal("info fetched without cookies answered for a download with them")
+	}
+	e.do("PUT", "/settings", map[string]any{"cookies": true}, nil)
+	if e.server.cachedTitle(videoURL) != "" {
+		t.Fatal("a title fetched without cookies answered with them on")
+	}
+}
+
+func TestCachedTitleDropsExpiredVideos(t *testing.T) {
+	e := newEnv(t)
+	e.server.rememberVideo(videoURL, false, videoRaw(), time.Now().Add(-VideoCacheTTL), 0)
+	if title := e.server.cachedTitle(videoURL); title != "" {
+		t.Fatalf("title %q from an expired entry", title)
+	}
+	e.server.cacheMu.Lock()
+	held := len(e.server.videos)
+	e.server.cacheMu.Unlock()
+	if held != 0 {
+		t.Fatal("cachedTitle left an expired entry in memory")
+	}
+}
+
+func TestFetchFromBeforeAnUpdateIsNotCached(t *testing.T) {
+	// /info's fetch is still running when an update clears the caches; what it brings back
+	// came from the old yt-dlp and must not be kept
+	fetching, finish := make(chan struct{}), make(chan struct{})
+	e := newEnv(t, func(e *testEnv, c *Config) {
+		c.FetchInfo = func(ctx context.Context, url string, flat bool, items string, cookies bool) (map[string]any, error) {
+			close(fetching)
+			<-finish
+			return e.fetcher.fetch(ctx, url, flat, items, cookies)
+		}
+	})
+	done := make(chan response, 1)
+	go func() { done <- e.get(infoURL(videoURL)) }()
+	<-fetching
+	expectStatus(t, e.post("/update", nil), 200)
+	close(finish)
+	expectStatus(t, <-done, 200)
+	if _, _, ok := e.server.cachedVideo(videoURL, false); ok {
+		t.Fatal("a fetch from before the update filled the video cache")
+	}
+	if _, ok := e.server.cachedInfo(videoURL); ok {
+		t.Fatal("a fetch from before the update filled the /info cache")
 	}
 }
 

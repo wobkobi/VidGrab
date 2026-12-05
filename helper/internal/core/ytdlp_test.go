@@ -10,9 +10,11 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const testURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -153,7 +155,7 @@ func TestProgressAndFileTemplates(t *testing.T) {
 		!slices.Contains(prints, "before_dl:YTDLP_CHANNEL %(channel,uploader|)s") {
 		t.Errorf("prints %v", prints)
 	}
-	if got := valueAfter(t, args, "-o"); got != "%(title)s [%(id)s].%(ext)s" {
+	if got := valueAfter(t, args, "-o"); got != titleField(testOut, "")+" [%(id)s].%(ext)s" {
 		t.Errorf("-o %q", got)
 	}
 	if paths := pathsOf(args); paths["home"] != testOut || paths["temp"] != filepath.Join(testOut, PartsDirName) {
@@ -787,8 +789,48 @@ func TestBuildArgsEscapesPercentInFolder(t *testing.T) {
 	if paths["home"] != escaped || paths["temp"] != filepath.Join(escaped, PartsDirName) {
 		t.Fatalf("-P %v, want home %q", paths, escaped)
 	}
-	if got := valueAfter(t, args, "-o"); got != OutputTemplate {
-		t.Fatalf("-o %q, want %q", got, OutputTemplate)
+	if want := titleField(out, "") + " [%(id)s].%(ext)s"; valueAfter(t, args, "-o") != want {
+		t.Fatalf("-o %q, want %q", valueAfter(t, args, "-o"), want)
+	}
+}
+
+func TestTitleFieldFitsPath(t *testing.T) {
+	// The deepest intermediate: the parts folder, the cut title, " [id]" with the longest id
+	// reserved for and the longest suffix
+	id := strings.Repeat("i", 40)
+	deepest := func(outDir, label string, titleBytes int) (path, name int) {
+		file := strings.Repeat("a", titleBytes) + label + " [" + id + "].1a2b3c4d.source.f399-12.webm.part-Frag1234"
+		return utf16Len(filepath.Join(PartsDir(outDir), file)), utf16Len(file)
+	}
+	limitOf := func(field string) int {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(field, "%(title)."), "B"))
+		if err != nil {
+			t.Fatalf("field %q", field)
+		}
+		return n
+	}
+	downloads := `C:\Users\someone\Downloads`
+	group := filepath.Join(downloads, strings.Repeat("g", 70))
+	for _, c := range []struct{ outDir, label string }{
+		{downloads, ""},
+		{group, ""},
+		{group, " (1h02m05s-1h04m10s)"},
+	} {
+		limit := limitOf(titleField(c.outDir, c.label))
+		path, name := deepest(c.outDir, c.label, limit)
+		if path > maxPath || name > 255 {
+			t.Errorf("outDir %d chars, label %q: limit %d gives a %d-unit path, %d-unit name", len(c.outDir), c.label, limit, path, name)
+		}
+	}
+	if got := limitOf(titleField("out", "")); got != maxTitleBytes {
+		t.Errorf("short folder limit %d, want %d", got, maxTitleBytes)
+	}
+	if got := limitOf(titleField(strings.Repeat("d", 300), "")); got != minTitleBytes {
+		t.Errorf("overlong folder limit %d, want %d", got, minTitleBytes)
+	}
+	// A folder outside the BMP counts two units per character
+	if utf16Len("\U0001F600") != 2 {
+		t.Error("utf16Len miscounts a surrogate pair")
 	}
 }
 
@@ -827,7 +869,7 @@ func TestSizedDownloadArgs(t *testing.T) {
 	source := BuildSourceArgs(DefaultJobOptions(), "https://www.youtube.com/watch?v=jNQXAC9IVRw", "out", false, 4, tools, "1a2b3c4d", 480)
 	for _, args := range [][]string{fit, source} {
 		out := args[slices.Index(args, "-o")+1]
-		if out != "%(title)s [%(id)s].1a2b3c4d.source.%(ext)s" || pathsOf(args)["home"] != "out" {
+		if out != titleField("out", "")+" [%(id)s].1a2b3c4d.source.%(ext)s" || pathsOf(args)["home"] != "out" {
 			t.Errorf("output template %q", out)
 		}
 		if !slices.Contains(args, "after_move:YTDLP_CODECS %(vcodec)s %(acodec)s %(abr)s %(audio_channels)s") {
@@ -836,6 +878,56 @@ func TestSizedDownloadArgs(t *testing.T) {
 	}
 	if fit[slices.Index(fit, "-f")+1] != "133+140" || source[slices.Index(source, "-S")+1] != "res:480,vcodec:h264,acodec:aac" {
 		t.Errorf("format args %v / %v", fit, source)
+	}
+}
+
+func TestLoadInfoArgs(t *testing.T) {
+	opts := DefaultJobOptions()
+	opts.ClipStart, opts.ClipEnd = 5, 10
+	tools := Tools{YtDlp: "yt-dlp", FfmpegDir: `C:\ffmpeg`}
+	const path = `C:\Temp\vidgrab-info-1.json`
+	for name, args := range map[string][]string{
+		"download": BuildArgs(opts, testURL, "out", true, 4, true, tools, "251-0", "251-1"),
+		"fit":      BuildFitArgs(JobOptions{Kind: "video", MaxSizeMB: 10}, testURL, "out", true, 4, tools, "1a2b3c4d", "133+140"),
+		"source":   BuildSourceArgs(opts, testURL, "out", true, 4, tools, "1a2b3c4d", 480),
+	} {
+		loaded := LoadInfoArgs(args, path)
+		// Every flag stays as it was; only the "--" URL ending becomes the info file
+		want := append(slices.Clone(args[:len(args)-2]), "--load-info-json", path)
+		if !slices.Equal(loaded, want) || slices.Contains(loaded, testURL) || slices.Contains(loaded, "--") {
+			t.Errorf("%s: %v", name, loaded)
+		}
+		if !slices.Equal(args[len(args)-2:], []string{"--", testURL}) {
+			t.Errorf("%s: the URL command changed to %v", name, args)
+		}
+	}
+	odd := []string{"yt-dlp", "-J"}
+	if got := LoadInfoArgs(odd, path); !slices.Equal(got, odd) {
+		t.Errorf("a command without the URL ending became %v", got)
+	}
+}
+
+func TestLoadableInfo(t *testing.T) {
+	formats := []any{map[string]any{"format_id": "18"}}
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+		want bool
+	}{
+		{"video", map[string]any{"_type": "video", "live_status": "not_live", "formats": formats}, true},
+		{"ended stream", map[string]any{"live_status": "was_live", "formats": formats}, true},
+		{"no type", map[string]any{"formats": formats}, true},
+		{"nil", nil, false},
+		{"no formats", map[string]any{"_type": "video"}, false},
+		{"playlist", map[string]any{"_type": "playlist", "formats": formats}, false},
+		{"live", map[string]any{"live_status": "is_live", "formats": formats}, false},
+		{"is_live flag", map[string]any{"is_live": true, "formats": formats}, false},
+		{"upcoming", map[string]any{"live_status": "is_upcoming", "formats": formats}, false},
+		{"just ended", map[string]any{"live_status": "post_live", "formats": formats}, false},
+	} {
+		if got := LoadableInfo(tc.raw); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -864,7 +956,7 @@ func TestClipArgs(t *testing.T) {
 	if !slices.Contains(args, "*90-270") || !slices.Contains(args, "--force-keyframes-at-cuts") {
 		t.Fatalf("clip flags missing: %v", args)
 	}
-	want := "%(title)s (1m30s-4m30s) [%(id)s].%(ext)s"
+	want := titleField(testOut, " (1m30s-4m30s)") + " (1m30s-4m30s) [%(id)s].%(ext)s"
 	if !slices.Contains(args, want) {
 		t.Fatalf("template %s missing: %v", want, args)
 	}
@@ -873,7 +965,7 @@ func TestClipArgs(t *testing.T) {
 		t.Fatalf("open end missing: %v", args)
 	}
 	source := BuildSourceArgs(opts, testURL, testOut, false, 4, testTools, "1a2b3c4d", 480)
-	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, "%(title)s (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s") {
+	if !slices.Contains(source, "*90-inf") || !slices.Contains(source, titleField(testOut, " (1m30s-end)")+" (1m30s-end) [%(id)s].1a2b3c4d.source.%(ext)s") {
 		t.Fatalf("sized clip args: %v", source)
 	}
 	if args := BuildArgs(DefaultJobOptions(), testURL, testOut, false, 4, true, testTools); slices.Contains(args, "--download-sections") {
@@ -903,12 +995,62 @@ func TestParserClipProgress(t *testing.T) {
 	}
 }
 
+func TestParserEmbeds(t *testing.T) {
+	p := NewOutputParser(1)
+	u := p.Feed(SubsPrefix + `[{"name": "English", "ext": "vtt"}, {"name": "German", "ext": "vtt"}, {"ext": "srt"}]`)
+	if u == nil || !slices.Equal(u.Subtitles, []string{"English", "German", "Unnamed"}) {
+		t.Fatalf("subtitles update = %+v", u)
+	}
+	// A video with none prints NA, which still says what was embedded: nothing
+	if u := p.Feed(SubsPrefix + "NA"); u == nil || u.Subtitles == nil || len(u.Subtitles) != 0 {
+		t.Fatalf("no subtitles update = %+v", u)
+	}
+	if u := p.Feed(ChaptersPrefix + `["Intro", "The cool thing", "End"]`); u == nil || u.Chapters == nil || *u.Chapters != 3 {
+		t.Fatalf("chapters update = %+v", u)
+	}
+	if u := p.Feed(ChaptersPrefix + "NA"); u == nil || u.Chapters == nil || *u.Chapters != 0 {
+		t.Fatalf("no chapters update = %+v", u)
+	}
+	if u := p.Feed(TitlePrefix + "A title"); u.Subtitles != nil || u.Chapters != nil {
+		t.Fatalf("other lines should leave the embeds unset: %+v", u)
+	}
+}
+
+func TestExtrasOf(t *testing.T) {
+	raw := loadInfo(t, "dubs-recorded.json")
+	raw["subtitles"] = map[string]any{
+		"en":        []any{map[string]any{"ext": "vtt", "name": "English"}},
+		"de":        []any{map[string]any{"ext": "vtt", "name": "German"}},
+		"tlh":       []any{map[string]any{"ext": "vtt"}},
+		"live_chat": []any{map[string]any{"ext": "json"}},
+	}
+	raw["chapters"] = []any{map[string]any{"title": "Intro"}, map[string]any{"title": "End"}}
+	extras := ExtrasOf(raw)
+	if !slices.Equal(extras.Subtitles, []string{"English", "German", "tlh"}) || extras.Chapters != 2 {
+		t.Fatalf("extras = %+v", extras)
+	}
+	if !slices.Equal(extras.Dubs, TrackLanguages(raw, DubbedAudio(raw, "mp4"))) || len(extras.Dubs) != 6 || extras.Dubs[0] != "es" {
+		t.Fatalf("dubs = %v", extras.Dubs)
+	}
+	// Nothing to add still gives empty lists, so the panel can tell "none" from "not known"
+	empty := ExtrasOf(map[string]any{})
+	if empty.Subtitles == nil || empty.Dubs == nil || len(empty.Subtitles)+len(empty.Dubs)+empty.Chapters != 0 {
+		t.Fatalf("empty extras = %+v", empty)
+	}
+	if info := SummariseInfo(raw, KindVideo); info.Extras == nil {
+		t.Fatal("a video's /info should carry its extras")
+	}
+	if info := SummariseInfo(map[string]any{"entries": []any{}}, KindPlaylist); info.Extras != nil {
+		t.Fatal("a playlist's /info has no extras")
+	}
+}
+
 func TestMetadataArgs(t *testing.T) {
-	// The flags after the summary and any blanked fields
+	// The flags after the summary, any blanked fields and the prints (checked below)
 	flags := func(args []string) []string {
 		var out []string
 		for i := 0; i < len(args); i++ {
-			if args[i] == "--parse-metadata" {
+			if args[i] == "--parse-metadata" || args[i] == "--print" {
 				i++
 				continue
 			}
@@ -949,6 +1091,18 @@ func TestMetadataArgs(t *testing.T) {
 		if got := flags(args); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+		// The chapter and subtitle prints go with the flags that embed them
+		printed := func(prefix string) bool {
+			return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "before_dl:"+prefix) })
+		}
+		embedsChapters := slices.Contains(args, "--embed-chapters") ||
+			slices.Contains(args, "--embed-metadata") && !slices.Contains(args, "--no-embed-chapters")
+		if printed(ChaptersPrefix) != embedsChapters {
+			t.Errorf("%s: chapters print %v, want %v", c.name, printed(ChaptersPrefix), embedsChapters)
+		}
+		if printed(SubsPrefix) != slices.Contains(args, "--embed-subs") {
+			t.Errorf("%s: subtitles print %v", c.name, printed(SubsPrefix))
+		}
 		summary := slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "meta_comment") })
 		if want := !strings.HasPrefix(c.name, "mkv"); summary != want {
 			t.Errorf("%s: stream summary %v, want %v", c.name, summary, want)
@@ -988,5 +1142,130 @@ func TestParserReadsFormat(t *testing.T) {
 	}
 	if p.Feed(FormatPrefix+"not json") != nil {
 		t.Error("bad payload gave an update")
+	}
+}
+
+func TestNumberPrefix(t *testing.T) {
+	cases := []struct {
+		pos, size int
+		want      string
+	}{
+		{1, 5, "01 - "},
+		{7, 99, "07 - "},
+		{7, 100, "007 - "},
+		{12, 1500, "0012 - "},
+		// A position past the size it was given still gets all its digits
+		{120, 50, "120 - "},
+	}
+	for _, c := range cases {
+		if got := NumberPrefix(c.pos, c.size); got != c.want {
+			t.Errorf("NumberPrefix(%d, %d) = %q, want %q", c.pos, c.size, got, c.want)
+		}
+	}
+}
+
+func TestNumberPrefixInTemplatesCountsAgainstTitle(t *testing.T) {
+	opts := DefaultJobOptions()
+	opts.Prefix = "007 - "
+	args := BuildArgs(opts, testURL, testOut, false, 4, true, testTools)
+	want := "007 - " + titleField(testOut, "007 - ") + " [%(id)s].%(ext)s"
+	if got := valueAfter(t, args, "-o"); got != want {
+		t.Fatalf("-o %q, want %q", got, want)
+	}
+	if titleLimit(testOut, "007 - ") != titleLimit(testOut, "")-len("007 - ") && titleLimit(testOut, "") != maxTitleBytes {
+		t.Fatal("the prefix does not count against the title")
+	}
+	long := filepath.Join(testOut, strings.Repeat("g", 90))
+	if titleLimit(long, "007 - ") != titleLimit(long, "")-len("007 - ") {
+		t.Fatalf("limit with prefix %d, without %d", titleLimit(long, "007 - "), titleLimit(long, ""))
+	}
+	// Size-limited downloads carry it too, a fit included (which drops only the clip)
+	sized := opts
+	sized.MaxSizeMB = 20
+	sized.ClipStart = 30
+	fit := BuildFitArgs(sized, testURL, testOut, false, 4, testTools, "1a2b3c4d", "18")
+	if got := valueAfter(t, fit, "-o"); !strings.HasPrefix(got, "007 - %(title).") || strings.Contains(got, "0m30s") {
+		t.Fatalf("fit -o %q", got)
+	}
+	source := BuildSourceArgs(sized, testURL, testOut, false, 4, testTools, "1a2b3c4d", 720)
+	if got := valueAfter(t, source, "-o"); !strings.HasPrefix(got, "007 - %(title).") || !strings.Contains(got, "(0m30s-end) [") {
+		t.Fatalf("source -o %q", got)
+	}
+}
+
+func TestSanitiseTitle(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Plain title", "Plain title"},
+		{"What? Yes: no", "What\uff1f Yes\uff1a no"},
+		{`AC/DC \ "Live" <1> | *`, "AC\u29f8DC \u29f9 \uff02Live\uff02 \uff1c1\uff1e \uff5c \uff0a"},
+		{"Live at 10:30 and 1:02:03", "Live at 10_30 and 1_02_03"},
+		{"Line one\nLine two", "Line one Line two"},
+		{"Many\n\n\nbreaks", "Many breaks"},
+		{"\n - Edge -\n", "Edge"},
+		{"Tab\there\x7f", "Tabhere"},
+		{"\x01\x02", "_"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := SanitiseTitle(c.in); got != c.want {
+			t.Errorf("SanitiseTitle(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPredictFinalPath(t *testing.T) {
+	video := DefaultJobOptions()
+	mkv := video
+	mkv.Container = "mkv"
+	audio := DefaultJobOptions()
+	audio.Kind, audio.AudioFormat = "audio", "m4a"
+	sized := video
+	sized.MaxSizeMB = 20
+	clip := video
+	clip.ClipStart, clip.ClipEnd = 90, 245
+	numbered := video
+	numbered.Prefix = "03 - "
+	cases := []struct {
+		name   string
+		opts   JobOptions
+		title  string
+		ffmpeg bool
+		want   string
+	}{
+		{"video", video, "Clip", true, "Clip.mp4"},
+		{"mkv", mkv, "Clip", true, "Clip.mkv"},
+		{"no ffmpeg", mkv, "Clip", false, "Clip.mp4"},
+		{"audio", audio, "Song", true, "Song.m4a"},
+		{"sized", sized, "Clip", true, "Clip (20 MB).mp4"},
+		{"clip", clip, "Clip", true, "Clip (1m30s-4m05s).mp4"},
+		{"prefix", numbered, "Clip", true, "03 - Clip.mp4"},
+		{"sanitised", video, "Why? 10:30", true, "Why\uff1f 10_30.mp4"},
+		{"trailing dots", video, "Wait...", true, "Wait.mp4"},
+	}
+	for _, c := range cases {
+		if got := PredictFinalPath(c.opts, testOut, c.title, c.ffmpeg); got != filepath.Join(testOut, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, filepath.Join(testOut, c.want))
+		}
+	}
+	// A long title is cut where the template cuts it, never inside a character
+	long := strings.Repeat("é", 100)
+	got := filepath.Base(PredictFinalPath(numbered, testOut, long, true))
+	title := strings.TrimSuffix(strings.TrimPrefix(got, "03 - "), ".mp4")
+	if len(title) != titleLimit(testOut, "03 - ") || !utf8.ValidString(title) {
+		t.Errorf("cut title %d bytes (limit %d), valid %v", len(title), titleLimit(testOut, "03 - "), utf8.ValidString(title))
+	}
+	if odd := cutUTF8("aé", 2); odd != "a" {
+		t.Errorf("cutUTF8 split a character: %q", odd)
+	}
+}
+
+func TestPlaylistCount(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  int
+	}{{json.Number("250"), 250}, {float64(12), 12}, {nil, 0}, {"12", 0}, {json.Number("-1"), 0}} {
+		if got := PlaylistCount(map[string]any{"playlist_count": c.value}); got != c.want {
+			t.Errorf("PlaylistCount(%v) = %d, want %d", c.value, got, c.want)
+		}
 	}
 }

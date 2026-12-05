@@ -216,6 +216,22 @@ func TestAutoUpdateTriesEachReleaseOnce(t *testing.T) {
 	}
 }
 
+// An install refused for a running setup reaches the caller as busy (409, retried when idle)
+// with its own text, not as a failed update.
+func TestUpdatePassesSetupBusyThrough(t *testing.T) {
+	f := newFakeRelease()
+	f.installErr = ErrSetupBusy
+	u := f.updater(filepath.Join(t.TempDir(), "state.json"))
+	_, err := u.Update(bg)
+	var updateErr *UpdateError
+	if !errors.Is(err, ErrUpdateBusy) || errors.As(err, &updateErr) || err.Error() != ErrSetupBusy.Error() {
+		t.Fatalf("want ErrSetupBusy, got %v", err)
+	}
+	if !u.AutoUpdate(bg, func() bool { return true }) {
+		t.Fatal("an automatic update refused for the setup must be postponed")
+	}
+}
+
 func TestAutoUpdateSwallowsFailure(t *testing.T) {
 	f := newFakeRelease()
 	f.installErr = errors.New("network down")
@@ -223,6 +239,94 @@ func TestAutoUpdateSwallowsFailure(t *testing.T) {
 	u.AutoUpdate(bg, func() bool { return true })
 	if f.installCalls != 1 {
 		t.Fatalf("installCalls = %d, want 1", f.installCalls)
+	}
+}
+
+// fakeSleeper replaces Updater.After: each wait moves the fake clock on by its duration and
+// fires at once, and the last allowed wait cancels the loop instead.
+type fakeSleeper struct {
+	f      *fakeRelease
+	waits  []time.Duration
+	limit  int
+	cancel context.CancelFunc
+	// onWait runs after each wait, to change the fakes between loop turns
+	onWait func(n int)
+}
+
+func (s *fakeSleeper) after(d time.Duration) <-chan time.Time {
+	s.waits = append(s.waits, d)
+	if len(s.waits) >= s.limit {
+		s.cancel()
+		return nil
+	}
+	s.f.now = s.f.now.Add(d)
+	if s.onWait != nil {
+		s.onWait(len(s.waits))
+	}
+	fired := make(chan time.Time, 1)
+	fired <- s.f.now
+	return fired
+}
+
+func TestRunAutoUpdatesChecksDaily(t *testing.T) {
+	f := newFakeRelease()
+	u := f.updater(filepath.Join(t.TempDir(), "state.json"))
+	ctx, cancel := context.WithCancel(bg)
+	sleeper := &fakeSleeper{f: f, limit: 2, cancel: cancel}
+	// A new release comes out during the first day
+	sleeper.onWait = func(n int) {
+		if n == 1 {
+			f.latest = "2026.12.01"
+		}
+	}
+	u.After = sleeper.after
+	u.RunAutoUpdates(ctx, func() bool { return true }, func() bool { return true })
+	if f.fetchCalls != 2 || f.installCalls != 2 || f.installed != "2026.12.01" {
+		t.Fatalf("fetches %d, installs %d, installed %s; want a check and an install each day",
+			f.fetchCalls, f.installCalls, f.installed)
+	}
+	if sleeper.waits[0] != UpdateCheckInterval {
+		t.Fatalf("waited %s after a check, want %s", sleeper.waits[0], UpdateCheckInterval)
+	}
+}
+
+func TestRunAutoUpdatesRetriesAfterFailedCheck(t *testing.T) {
+	f := newFakeRelease()
+	f.fetchErr = errors.New("offline")
+	u := f.updater(filepath.Join(t.TempDir(), "state.json"))
+	ctx, cancel := context.WithCancel(bg)
+	sleeper := &fakeSleeper{f: f, limit: 2, cancel: cancel, onWait: func(int) { f.fetchErr = nil }}
+	u.After = sleeper.after
+	u.RunAutoUpdates(ctx, func() bool { return true }, func() bool { return true })
+	if sleeper.waits[0] != UpdateRetryInterval || f.fetchCalls != 2 || f.installCalls != 1 {
+		t.Fatalf("waited %s, fetches %d, installs %d; want a retry after %s",
+			sleeper.waits[0], f.fetchCalls, f.installCalls, UpdateRetryInterval)
+	}
+}
+
+func TestRunAutoUpdatesRetriesPostponedWhenIdle(t *testing.T) {
+	f := newFakeRelease()
+	f.busy = true
+	u := f.updater(filepath.Join(t.TempDir(), "state.json"))
+	ctx, cancel := context.WithCancel(bg)
+	sleeper := &fakeSleeper{f: f, limit: 4, cancel: cancel}
+	// Downloads run through the first two polls, then the queue empties
+	idle := func() bool { return len(sleeper.waits) >= 3 }
+	sleeper.onWait = func(n int) { f.busy = n < 3 }
+	u.After = sleeper.after
+	u.RunAutoUpdates(ctx, func() bool { return true }, idle)
+	if f.installCalls != 1 || f.fetchCalls != 1 {
+		t.Fatalf("installs %d, fetches %d; want the postponed update installed once idle without a new check",
+			f.installCalls, f.fetchCalls)
+	}
+	for i, want := range []time.Duration{IdlePoll, IdlePoll, IdlePoll} {
+		if sleeper.waits[i] != want {
+			t.Fatalf("wait %d was %s, want %s", i, sleeper.waits[i], want)
+		}
+	}
+	// Installed, so the loop goes back to the daily check
+	if got := sleeper.waits[3]; got <= IdlePoll {
+		t.Fatalf("wait after the install was %s, want the time to the next daily check", got)
 	}
 }
 

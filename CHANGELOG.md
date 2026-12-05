@@ -5,6 +5,118 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.14.0] - 2026-12-05
+
+### Added
+
+- **Options:** When a file already exists chooses what a download does when its file is already
+  there: Ask (the default), Skip, Replace or Keep both. Replace swaps the new file in only once it
+  has fully downloaded, and only over that video's own earlier download: another video with the
+  same name, or a file VidGrab didn't save, is kept and the new one saved beside it.
+- **Popup:** A download whose file already exists waits with Replace, Skip and Keep both buttons,
+  and a playlist card with waiting videos has Replace all, Skip all and Keep all. A skipped
+  download says Already downloaded, and Open and Show in folder use the file that was there.
+- **Notifications:** One "A file needs a decision" notification when a download starts waiting,
+  and one per playlist however many of its videos wait.
+- **Options:** Number playlist files starts each playlist video's file name with its place in the
+  list, such as `07 - Title`, padded to the list's length.
+- **Options:** Download folder saves downloads somewhere other than Downloads, typed or picked
+  with Browse. A folder that is missing or can't be written to falls back to Downloads, and the
+  download's details say so.
+- **Helper:** Finished files are tagged with their video id in an NTFS stream
+  (`:vidgrab.id`), so Skip, Ask and Replace never mistake another video's file for this one's.
+- **Helper:** Jobs take `file_exists`, `number_prefix` and `download_dir` options, a `waiting`
+  status with `POST /jobs/{id}/resolve`, and `POST /pick-folder` shows the Windows folder window.
+  `/health` reports `file_handling` and `pick_folder`.
+- **Three-dot menu:** The Download with VidGrab item names the default it downloads with, and its
+  chevron unfolds the presets to download as one of them instead. More options... opens the full
+  download panel for that video.
+- **Popup:** Hovering Subtitles, Dubbed audio or Chapters in a download's details shows what went
+  in: the subtitle languages, the audio languages (original first) or the number of chapters.
+- **Panel:** On a single video, the Subtitles, Dubbed audio and Chapters boxes are greyed out with
+  "None on this video" when it has none, and otherwise list what it has on hover. Your choice is
+  kept for the next video.
+- **Helper:** Jobs report the subtitles, audio languages and chapters they embed (`embedded`), and
+  `/info` reports what a video has (`extras`).
+- **Popup:** A failed yt-dlp and ffmpeg setup has a Try again button, and hovering the reason
+  shows the full error.
+- **Popup:** A download's details add a Note when it took a fallback instead of failing: only the
+  original sound kept because the dubbed tracks couldn't be listed, or Opus sound left in an MP4
+  because converting it to AAC failed.
+- **Helper:** `POST /setup` retries a failed tool setup, and `/health` reports `setup_retry` and
+  the raw setup error as `tools.detail`. Jobs carry a `warning` when they took a fallback.
+- **Popup:** Playlist cards have Pause all and Resume all, shown while some of their videos can
+  be paused or resumed.
+- **Popup:** A × on a finished, failed or cancelled download removes just that one from the list,
+  including a single video inside a playlist card. Needs the helper's new route; older helpers
+  don't show it.
+- **Popup:** A download's details show the file it was Saved as, and a failed one's full yt-dlp
+  Error when the row shows a shorter message. Both can be selected and copied.
+- **Helper:** `DELETE /jobs/{id}` forgets one finished job and deletes a failed or cancelled
+  one's partial files, and `/health` reports `remove_job`.
+- **Panel:** On a video played from a playlist, the panel has a Download the whole playlist
+  link that turns it into the playlist's panel, as the playlist page's button opens it. Mixes
+  don't get it.
+- **Three-dot menu:** Playlist cards have a Download playlist... item that opens the panel for
+  the whole playlist. Mixes still get no item.
+
+### Changed
+
+- **Helper:** Downloads start several seconds sooner: the video's details are read once instead
+  of twice. A download started from the panel uses the details the panel just read, and one that
+  checks for an existing file, dubbed audio or a max size downloads from what that check read.
+- **Helper:** Queued downloads read their details while others download, so each starts as soon
+  as a slot frees up. The next four are read ahead, two at a time, and the popup shows a queued
+  one as Reading details or Ready. Read-ahead pauses for a few minutes when YouTube asks it to
+  slow down.
+- **Helper:** Setup and download errors say what to do: no internet or GitHub rate limiting
+  during setup, a sign-in, age check, private or members-only video, Firefox's cookies locked by
+  another profile, or a download folder it can't write to. The raw error stays in the details.
+- **Helper:** Automatic yt-dlp updates are checked once a day for as long as the helper runs,
+  not only when it starts, and an update held up by running downloads or a setup retry is
+  installed once they finish.
+- **Helper:** When only the ffmpeg download fails during setup, yt-dlp is used anyway: video info
+  and downloads that don't need ffmpeg work while the popup offers to retry the rest.
+- **Helper:** Long titles are shortened so the whole path, including the pieces in
+  `.vidgrab-parts`, stays within Windows' 260-character limit.
+- **Popup:** The details' hover text is a larger tooltip inside the popup, in place of the
+  browser's small one, and no longer shows raw codec names such as `av01.0.12M.08`.
+- **Popup:** The details' Format line is now File, showing just the file type and size, without
+  yt-dlp's format id (such as `401+140-19`). The Audio line counts the tracks when dubs are added.
+- **Popup:** The add-on needs helper 2.14.0 or newer.
+- **Panel:** The Preset select sits beside the Video and Audio tabs instead of inside Extras, and
+  hovering a preset in the list shows what it downloads. Custom is only shown while it is what
+  the choices match, since picking it did nothing.
+- **Panel:** On a video's own page the panel's heading stays "Download video" instead of
+  repeating the title shown under the player, and the max size note fits on one line, so the
+  panel is shorter. "Loading..." shows beside the heading instead of on a line of its own, so a
+  panel above its button no longer keeps an empty strip at the bottom once loaded.
+- **Three-dot menu:** Each preset shows what it downloads under its name, such as `1080p H.264
+  MP4 · Tags, Cover`, and the Left arrow key folds the presets back up.
+- **Download button:** Its tooltip names the default it downloads with, such as "Download as
+  Movie". A default with a max size that matches no preset shows the size too.
+- **Options:** Metadata boxes the type or max size rules out are greyed out, as in the panel,
+  and keep your choice. The preset reads the same in the options, the panel and the three-dot
+  menu.
+- **Options:** Reset all to defaults fills the form with the defaults; Save applies them.
+- **Popup:** Tooltips in a download's details open above the item, clear of the mouse pointer.
+- **Popup:** The ffmpeg notes in the popup, panel and options list clips and embeds among what
+  needs it, and say the helper sets ffmpeg up by itself.
+
+### Fixed
+
+- **Helper:** Clearing failed or cancelled downloads deletes the pieces they left in
+  `.vidgrab-parts`, and pieces more than a day old that no download owns are deleted when the
+  helper starts, so the hidden folder no longer fills up.
+- **Popup:** A download's details no longer list Subtitles, Dubbed audio or Chapters as embedded
+  when the video had none to add (for dubs, when it had only YouTube's automatic AI dubs, which
+  are skipped).
+- **Popup:** A download that failed before its format was picked no longer lists Dubbed audio as
+  embedded.
+- **Popup:** Screen readers no longer read out the job list every second while downloads run.
+- **Download button:** Its screen reader label and the playlist button's tooltip say VidGrab
+  instead of yt-dl.
+
 ## [2.13.0] - 2026-12-04
 
 ### Added

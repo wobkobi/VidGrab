@@ -34,9 +34,20 @@ const (
 	InfoCacheTTL = 10 * time.Minute
 	// InfoCacheMax bounds the number of cached /info summaries.
 	InfoCacheMax = 200
+	// VideoCacheTTL is how long a video's full JSON from /info or a job's fetch is kept for its
+	// download to load (see Server.cachedVideo). A download from the panel or the three-dot menu
+	// follows /info within moments, so a few minutes is plenty, and it stays far inside the
+	// InfoMaxAge a download accepts.
+	VideoCacheTTL = 5 * time.Minute
+	// VideoCacheMax bounds the full JSON kept. A YouTube video's is often 0.5-1.5 MB of text
+	// (automatic_captions lists every translated caption track) and several times that once
+	// decoded, so only the last few videos are kept.
+	VideoCacheMax = 3
 	// ExpandTimeout bounds listing a playlist or channel when queueing it, which can take far
 	// longer than the panel's /info call for a large channel.
 	ExpandTimeout = 120 * time.Second
+	// PickFolderTimeout bounds how long the folder dialog of POST /pick-folder stays open.
+	PickFolderTimeout = 5 * time.Minute
 	// ListEntryTime is the extra time /info allows per playlist or channel entry it lists, on
 	// top of core.InfoTimeout. Listing 201 entries of a 5000-video channel took about 5s (25 ms
 	// each), so 40 ms leaves room for a slow connection; see listTimeout.
@@ -71,10 +82,13 @@ var (
 )
 
 // ToolsState is the part of system.Tools the server needs: the setup state for /health and
-// the 503 answer, and the tool paths once ready.
+// the 503 answer, the tool paths once ready, whether ffmpeg is among them, and Start to retry
+// a failed setup (POST /setup).
 type ToolsState interface {
 	Status() system.ToolsStatus
 	Paths() (ytdlp string, ffmpegDir string, ok bool)
+	FfmpegReady() bool
+	Start()
 }
 
 // InfoFetcher returns raw yt-dlp JSON for a canonical URL (core.FetchRawInfo's contract: items
@@ -99,8 +113,8 @@ type Config struct {
 	Updater *system.Updater
 	// FetchInfo runs yt-dlp -J; by default core.FetchRawInfo with the Tools paths.
 	FetchInfo InfoFetcher
-	// Ffmpeg reports whether ffmpeg is usable; by default whether the tools are ready, since
-	// setup always provides ffmpeg.
+	// Ffmpeg reports whether ffmpeg is usable; by default Tools.FfmpegReady, which is false
+	// when a failed setup left yt-dlp in place without ffmpeg.
 	Ffmpeg func() bool
 	// DownloadsDir returns the download folder; system.DownloadsDir by default.
 	DownloadsDir func() string
@@ -115,6 +129,10 @@ type Config struct {
 	// system.OpenFile and system.Reveal by default.
 	OpenFile func(path string) error
 	Reveal   func(path string) error
+	// PickFolder shows the folder dialog for POST /pick-folder and returns the chosen folder, or
+	// cancelled when the user closed it; system.PickFolder by default. ctx ends when the request
+	// does or PickFolderTimeout passes, and the dialog closes with it.
+	PickFolder func(ctx context.Context) (path string, cancelled bool, err error)
 }
 
 // apiError is an error answered as {"error", "detail"} with the given status.
@@ -195,6 +213,19 @@ type cacheEntry struct {
 	summary core.Info
 }
 
+// videoKey names a video's full JSON by the cookies setting it was fetched under, since
+// signing in can change the formats offered.
+type videoKey struct {
+	url     string
+	cookies bool
+}
+
+// videoEntry is a video's full JSON and when its fetch started.
+type videoEntry struct {
+	at  time.Time
+	raw map[string]any
+}
+
 // Server is the HTTP API: the routes share the queue, settings, updater, /info cache and the
 // clock of the last accepted request.
 type Server struct {
@@ -203,8 +234,13 @@ type Server struct {
 	settings *settingsStore
 	handler  http.Handler
 
-	cacheMu sync.Mutex
-	cache   map[cacheKey]cacheEntry
+	// cacheMu guards both caches: the /info summaries and the full JSON of the last few videos.
+	// cacheGen counts clearInfoCache calls, so a fetch that started before one (an update of
+	// yt-dlp) is not stored after it.
+	cacheMu  sync.Mutex
+	cache    map[cacheKey]cacheEntry
+	videos   map[videoKey]videoEntry
+	cacheGen uint64
 
 	// lastRequest is nanoseconds since base (a monotonic reading) of the last request that
 	// passed the guard
@@ -213,6 +249,9 @@ type Server struct {
 
 	stopOnce sync.Once
 	stopped  chan struct{}
+
+	// picking is set while a folder dialog is open, so a second POST /pick-folder gets 409
+	picking atomic.Bool
 
 	// life ends when serve returns; background work started by requests (the installed
 	// version read) runs under it rather than under the request's context
@@ -224,13 +263,14 @@ type Server struct {
 //
 // It also wires cfg.Updater to the queue: Busy reports running downloads, and Install is
 // wrapped so queued jobs cannot start while yt-dlp is replaced (the automatic update included)
-// and the /info cache is cleared after a successful update. Install refuses with
-// system.ErrUpdateBusy when a download started between Busy's check and the hold.
+// and the /info caches and read-ahead are cleared after a successful update. Install refuses
+// with system.ErrUpdateBusy when a download started between Busy's check and the hold.
 func New(cfg Config) *Server {
 	s := &Server{
 		cfg:      cfg,
 		settings: newSettingsStore(cfg.SettingsPath),
 		cache:    map[cacheKey]cacheEntry{},
+		videos:   map[videoKey]videoEntry{},
 		base:     time.Now(),
 		stopped:  make(chan struct{}),
 	}
@@ -240,16 +280,16 @@ func New(cfg Config) *Server {
 		s.cfg.FetchInfo = s.fetchWithTools
 	}
 	if s.cfg.Ffmpeg == nil {
-		s.cfg.Ffmpeg = func() bool {
-			_, _, ok := s.cfg.Tools.Paths()
-			return ok
-		}
+		s.cfg.Ffmpeg = s.cfg.Tools.FfmpegReady
 	}
 	if s.cfg.OpenFile == nil {
 		s.cfg.OpenFile = system.OpenFile
 	}
 	if s.cfg.Reveal == nil {
 		s.cfg.Reveal = system.Reveal
+	}
+	if s.cfg.PickFolder == nil {
+		s.cfg.PickFolder = system.PickFolder
 	}
 	current := s.settings.get()
 	s.queue = NewJobQueue(QueueConfig{
@@ -282,12 +322,17 @@ func New(cfg Config) *Server {
 			return s.cfg.FetchInfo(ctx, parsed.Canonical, true, core.FormatItems(items), s.settings.get().Cookies)
 		},
 		TitleLookup: s.cachedTitle,
-		// The /info cache keeps only summaries, without the per-format sizes a size-limited
-		// job needs, so those jobs always fetch the full JSON
-		VideoInfo: func(ctx context.Context, canonical string) (map[string]any, error) {
-			ctx, cancel := context.WithTimeout(ctx, core.InfoTimeout)
-			defer cancel()
-			return s.cfg.FetchInfo(ctx, canonical, false, "", s.settings.get().Cookies)
+		// The full JSON /info or an earlier job fetched for the video in the last few minutes
+		// answers without yt-dlp; a fetch here is kept the same way, for the next job of the
+		// same video
+		VideoInfo: func(ctx context.Context, canonical string, cookies bool) (map[string]any, time.Time, error) {
+			return s.videoInfo(ctx, canonical, cookies, true)
+		},
+		CachedVideoInfo: s.cachedVideo,
+		// The queue holds what it reads ahead itself, so those reads stay out of the few
+		// entries kept for the panel and never push one out
+		PrefetchInfo: func(ctx context.Context, canonical string, cookies bool) (map[string]any, time.Time, error) {
+			return s.videoInfo(ctx, canonical, cookies, false)
 		},
 		Encoder: cfg.Encoder,
 	})
@@ -375,9 +420,15 @@ func (s *Server) info(ctx context.Context, parsed core.ParsedUrl) (core.Info, er
 	if list {
 		items = core.FormatItems([]core.ItemRange{{Start: 1, End: limit + 1}})
 	}
+	at, gen := time.Now(), s.generation()
 	raw, err := s.cfg.FetchInfo(ctx, parsed.Canonical, list, items, cookies)
 	if err != nil {
 		return core.Info{}, err
+	}
+	// A video's JSON is the same -J a job fetches, so its download can load it rather than
+	// extract the video a second time
+	if !list {
+		s.rememberVideo(parsed.Canonical, cookies, raw, at, gen)
 	}
 	summary := core.SummariseInfo(raw, parsed.Kind)
 	// Count the raw entries: the summary drops malformed ones, which still took a place
@@ -387,10 +438,13 @@ func (s *Server) info(ctx context.Context, parsed core.ParsedUrl) (core.Info, er
 	}
 	now := time.Now()
 	s.cacheMu.Lock()
-	if len(s.cache) >= InfoCacheMax {
-		s.evictLocked(now)
+	// A summary fetched by the yt-dlp an update replaced meanwhile is answered but not kept
+	if gen == s.cacheGen {
+		if len(s.cache) >= InfoCacheMax {
+			s.evictLocked(now)
+		}
+		s.cache[key] = cacheEntry{at: now, summary: summary}
 	}
-	s.cache[key] = cacheEntry{at: now, summary: summary}
 	s.cacheMu.Unlock()
 	return summary, nil
 }
@@ -427,22 +481,111 @@ func (s *Server) evictLocked(now time.Time) {
 	}
 }
 
-// cachedTitle returns a video title already known from /info, without calling yt-dlp.
+// cachedTitle returns a video title already known from /info or a job's fetch of the full
+// JSON, without calling yt-dlp.
 func (s *Server) cachedTitle(canonical string) string {
+	settings := s.settings.get()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	hit, ok := s.cache[keyFor(canonical, s.settings.get())]
-	if !ok {
-		return ""
+	if hit, ok := s.cache[keyFor(canonical, settings)]; ok {
+		if title, _ := hit.summary.Title.(string); title != "" {
+			return title
+		}
 	}
-	title, _ := hit.summary.Title.(string)
+	s.dropOldVideosLocked(time.Now())
+	title, _ := s.videos[videoKey{canonical, settings.Cookies}].raw["title"].(string)
 	return title
 }
 
+// videoInfo returns a video's full JSON and when its fetch started: the cached copy while
+// there is one (see cachedVideo), else a fetch bounded by core.InfoTimeout, kept in the cache
+// when remember is set.
+func (s *Server) videoInfo(ctx context.Context, canonical string, cookies, remember bool) (map[string]any, time.Time, error) {
+	if raw, at, ok := s.cachedVideo(canonical, cookies); ok {
+		return raw, at, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, core.InfoTimeout)
+	defer cancel()
+	// The format URLs' lifetime counts from the extraction, so the age runs from the start of
+	// the fetch
+	at, gen := time.Now(), s.generation()
+	raw, err := s.cfg.FetchInfo(ctx, canonical, false, "", cookies)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if remember {
+		s.rememberVideo(canonical, cookies, raw, at, gen)
+	}
+	return raw, at, nil
+}
+
+// generation returns the cache generation a fetch starting now belongs to (see cacheGen).
+func (s *Server) generation() uint64 {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	return s.cacheGen
+}
+
+// cachedVideo returns a video's full JSON and when its fetch started, while it is younger
+// than VideoCacheTTL, fetched under the given cookies setting. The map is shared and must not
+// be changed.
+func (s *Server) cachedVideo(canonical string, cookies bool) (map[string]any, time.Time, bool) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.dropOldVideosLocked(time.Now())
+	hit, ok := s.videos[videoKey{canonical, cookies}]
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	return hit.raw, hit.at, true
+}
+
+// rememberVideo keeps a video's full JSON, fetched from at, for cachedVideo. A fetch from an
+// older generation than the cache's (one that started before clearInfoCache) is dropped.
+// Past VideoCacheMax the oldest entry makes room.
+func (s *Server) rememberVideo(canonical string, cookies bool, raw map[string]any, at time.Time, gen uint64) {
+	key := videoKey{canonical, cookies}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if gen != s.cacheGen {
+		return
+	}
+	s.dropOldVideosLocked(time.Now())
+	if _, ok := s.videos[key]; !ok && len(s.videos) >= VideoCacheMax {
+		var oldestKey videoKey
+		var oldest time.Time
+		first := true
+		for k, e := range s.videos {
+			if first || e.at.Before(oldest) {
+				oldestKey, oldest, first = k, e.at, false
+			}
+		}
+		delete(s.videos, oldestKey)
+	}
+	s.videos[key] = videoEntry{at: at, raw: raw}
+}
+
+// dropOldVideosLocked forgets the full JSON older than VideoCacheTTL, so it is not held in
+// memory past its use. Every read and write of the cache calls it, and the panel and the
+// queue read it often, so an expired entry rarely outlives its TTL by much. The caller holds
+// cacheMu.
+func (s *Server) dropOldVideosLocked(now time.Time) {
+	for k, e := range s.videos {
+		if now.Sub(e.at) >= VideoCacheTTL {
+			delete(s.videos, k)
+		}
+	}
+}
+
+// clearInfoCache forgets what the yt-dlp an update replaced has read: the /info caches and the
+// queue's read-ahead.
 func (s *Server) clearInfoCache() {
 	s.cacheMu.Lock()
 	s.cache = map[cacheKey]cacheEntry{}
+	s.videos = map[videoKey]videoEntry{}
+	s.cacheGen++
 	s.cacheMu.Unlock()
+	s.queue.clearPrefetched()
 }
 
 // Responses
@@ -696,9 +839,12 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /jobs", handlerFunc(s.handleCreateJobs))
 	mux.Handle("GET /jobs", handlerFunc(s.handleListJobs))
 	mux.Handle("DELETE /jobs", handlerFunc(s.handleClearJobs))
+	mux.Handle("DELETE /jobs/{id}", handlerFunc(s.handleRemoveJob))
 	mux.Handle("POST /jobs/{id}/{action}", handlerFunc(s.handleJobAction))
 	mux.Handle("PUT /settings", handlerFunc(s.handlePutSettings))
+	mux.Handle("POST /pick-folder", handlerFunc(s.handlePickFolder))
 	mux.Handle("POST /update", handlerFunc(s.handleUpdate))
+	mux.Handle("POST /setup", handlerFunc(s.handleSetup))
 	mux.Handle("POST /shutdown", handlerFunc(s.handleShutdown))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern != "" {
@@ -737,7 +883,16 @@ type healthBody struct {
 	Cookies         bool               `json:"cookies"`
 	AutoUpdate      bool               `json:"auto_update"`
 	Tools           system.ToolsStatus `json:"tools"`
-	Proof           string             `json:"proof,omitempty"`
+	// SetupRetry tells the add-on POST /setup exists, so it can offer to retry a failed setup
+	SetupRetry bool `json:"setup_retry"`
+	// RemoveJob tells the add-on DELETE /jobs/{id} exists, so it can show a row's remove button
+	RemoveJob bool `json:"remove_job"`
+	// FileHandling tells the add-on jobs take file_exists, number_prefix and download_dir and
+	// POST /jobs/{id}/resolve exists, so it can show those settings
+	FileHandling bool `json:"file_handling"`
+	// PickFolder tells the add-on POST /pick-folder exists, so it can show the Browse button
+	PickFolder bool   `json:"pick_folder"`
+	Proof      string `json:"proof,omitempty"`
 }
 
 func (s *Server) handleHealth(r *http.Request) (int, any, error) {
@@ -766,6 +921,10 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 		Cookies:         settings.Cookies,
 		AutoUpdate:      settings.AutoUpdate,
 		Tools:           s.cfg.Tools.Status(),
+		SetupRetry:      true,
+		RemoveJob:       true,
+		FileHandling:    true,
+		PickFolder:      true,
 	}
 	if s.cfg.Token != "" && nonce != "" {
 		body.Proof = auth.Proof(s.cfg.Token, nonce)
@@ -774,7 +933,8 @@ func (s *Server) handleHealth(r *http.Request) (int, any, error) {
 }
 
 // requireTools answers 503 while yt-dlp and ffmpeg are being set up, with the current step (or
-// the setup error) as the detail.
+// the setup error) as the detail. Once yt-dlp is in place it passes even when the ffmpeg step
+// failed: a download that needs ffmpeg is then refused by the 422 check instead.
 func (s *Server) requireTools() error {
 	if _, _, ok := s.cfg.Tools.Paths(); ok {
 		return nil
@@ -876,6 +1036,13 @@ func (s *Server) handleClearJobs(r *http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"removed": s.queue.ClearFinished(failed)}, nil
 }
 
+func (s *Server) handleRemoveJob(r *http.Request) (int, any, error) {
+	if err := s.queue.Remove(r.PathValue("id")); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"removed": 1}, nil
+}
+
 func (s *Server) handleJobAction(r *http.Request) (int, any, error) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	actions := map[string]func(string) (JobView, error){
@@ -890,6 +1057,9 @@ func (s *Server) handleJobAction(r *http.Request) (int, any, error) {
 			return 0, nil, err
 		}
 		return http.StatusOK, map[string]any{"job": job}, nil
+	}
+	if action == "resolve" {
+		return s.resolveJob(r, id)
 	}
 	if action != "open" && action != "reveal" {
 		return 0, nil, newAPIError(http.StatusNotFound, "Unknown action", "")
@@ -910,6 +1080,51 @@ func (s *Server) handleJobAction(r *http.Request) (int, any, error) {
 		return 0, nil, err
 	}
 	return http.StatusOK, map[string]any{"job": job}, nil
+}
+
+// resolveJob answers POST /jobs/{id}/resolve: the decision for a job waiting because its file
+// already exists, {"action": "replace"|"skip"|"keep"}.
+func (s *Server) resolveJob(r *http.Request, id string) (int, any, error) {
+	data, err := readBody(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	action, err := core.DecodeResolveRequest(data)
+	if err != nil {
+		return 0, nil, decodeError(err)
+	}
+	job, err := s.queue.Resolve(id, action)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"job": job}, nil
+}
+
+// handlePickFolder shows the folder dialog and answers {"path": ...}, or {"cancelled": true}
+// when the user closed it, it timed out or the helper is stopping. Only one dialog is open at a time; another request
+// meanwhile gets 409.
+func (s *Server) handlePickFolder(r *http.Request) (int, any, error) {
+	if !s.picking.CompareAndSwap(false, true) {
+		return 0, nil, newAPIError(http.StatusConflict, "A folder window is already open", "")
+	}
+	defer s.picking.Store(false)
+	ctx, cancel := context.WithTimeout(r.Context(), PickFolderTimeout)
+	defer cancel()
+	// A shutdown or restart closes the window too: serve ends s.life before it waits for
+	// requests to finish, so PowerShell never holds the helper open
+	defer context.AfterFunc(s.life, cancel)()
+	path, cancelled, err := s.cfg.PickFolder(ctx)
+	switch {
+	case ctx.Err() != nil:
+		log.Printf("server: the folder window was closed: %v", ctx.Err())
+		return http.StatusOK, map[string]any{"cancelled": true}, nil
+	case err != nil:
+		log.Printf("server: could not show the folder window: %v", err)
+		return 0, nil, newAPIError(http.StatusInternalServerError, "Could not open the folder window", err.Error())
+	case cancelled || path == "":
+		return http.StatusOK, map[string]any{"cancelled": true}, nil
+	}
+	return http.StatusOK, map[string]any{"path": path}, nil
 }
 
 func (s *Server) handlePutSettings(r *http.Request) (int, any, error) {
@@ -940,6 +1155,16 @@ func (s *Server) runUpdate(ctx context.Context) (system.UpdateResult, error) {
 	release := s.queue.Hold()
 	defer release()
 	return s.cfg.Updater.Update(ctx)
+}
+
+// handleSetup retries a failed tool setup and answers {"tools": status}. Any other state is
+// answered as it is: a setup already running or finished needs no retry.
+func (s *Server) handleSetup(*http.Request) (int, any, error) {
+	if s.cfg.Tools.Status().State == system.ToolsError {
+		log.Printf("server: retrying the tool setup")
+		s.cfg.Tools.Start()
+	}
+	return http.StatusOK, map[string]any{"tools": s.cfg.Tools.Status()}, nil
 }
 
 func (s *Server) handleShutdown(*http.Request) (int, any, error) {
@@ -1014,9 +1239,10 @@ func Listen(port int) (net.Listener, error) {
 // A port already in use is not an error: when the owner proves it knows the token another
 // helper is running, and otherwise the extension refuses that program, so both exit 0
 // quietly. Once the port is bound, yt-dlp's private temp folder is emptied (no yt-dlp of
-// this data directory can be running then) and tool setup starts. Once the tools are ready
-// the installed version is read and the automatic yt-dlp update runs. On the way out every
-// download is killed.
+// this data directory can be running then), tool setup starts, and stale leftovers of
+// downloads an earlier run never finished are swept from the download folders. Once the tools
+// are ready the installed version is read and the automatic yt-dlp update runs, again each day
+// while the server lives. On the way out every download is killed.
 func Run(ctx context.Context, opts RunOptions) int {
 	token, err := auth.LoadToken(filepath.Join(opts.DataDir, auth.TokenFile))
 	if err != nil {
@@ -1053,8 +1279,12 @@ func Run(ctx context.Context, opts RunOptions) int {
 		cfg.DownloadsDir = func() string { return dir }
 	}
 	srv := New(cfg)
+	// Sweep before serving, so no job can start writing partials the sweep then judges stale
+	srv.queue.SweepStaleParts(StalePartsAge)
 	return srv.serve(ctx, listener, opts.IdleTimeout, func(ctx context.Context) {
-		autoUpdate(ctx, tools, updater, func() bool { return srv.settings.get().AutoUpdate })
+		enabled := func() bool { return srv.settings.get().AutoUpdate }
+		idle := func() bool { return !srv.queue.Busy() }
+		autoUpdate(ctx, tools, updater, enabled, idle)
 	})
 }
 
@@ -1085,9 +1315,10 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, idleTimeout t
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	if idleTimeout > 0 {
 		// First-run setup counts as busy: the installer starts the server before any add-on
-		// talks to it, and a slow connection can take longer than the timeout to fetch the tools
+		// talks to it, and a slow connection can take longer than the timeout to fetch the tools.
+		// So does an open folder window, which can stay up as long as the timeout.
 		busy := func() bool {
-			return s.queue.Busy() || s.cfg.Tools.Status().State == system.ToolsInstalling
+			return s.queue.Busy() || s.cfg.Tools.Status().State == system.ToolsInstalling || s.picking.Load()
 		}
 		go watchIdle(ctx, idleTimeout, s.idleFor, busy, s.stop)
 	}
@@ -1117,11 +1348,12 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, idleTimeout t
 	return code
 }
 
-// autoUpdate waits for the first-run tool setup, then runs system.Updater.AutoUpdate: it
-// reads the installed yt-dlp version into the cache /health serves (whatever the auto-update
-// setting), runs the daily yt-dlp check and, when enabled, the update (which holds the queue
-// through the wrapped Install, see New).
-func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, enabled func() bool) {
+// autoUpdate waits for the first-run tool setup, then runs system.Updater.RunAutoUpdates until
+// ctx ends: it reads the installed yt-dlp version into the cache /health serves (whatever the
+// auto-update setting), runs the daily yt-dlp check and, when enabled, the update (which holds
+// the queue through the wrapped Install, see New). idle reports an empty queue, for retrying
+// an update that downloads postponed.
+func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, enabled, idle func() bool) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -1134,7 +1366,7 @@ func autoUpdate(ctx context.Context, tools ToolsState, updater *system.Updater, 
 		case <-ticker.C:
 		}
 	}
-	updater.AutoUpdate(ctx, enabled)
+	updater.RunAutoUpdates(ctx, enabled, idle)
 }
 
 // listTimeout bounds an /info call for a playlist or channel under the given list_limit,

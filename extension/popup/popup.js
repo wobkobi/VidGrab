@@ -6,6 +6,8 @@ const FINISHED = new Set(["complete", "error", "cancelled"]);
 const GROUP_ACTION_BATCH = 5;
 // Set by renderJobs: the clear button clears failed cards, the only finished ones left
 let clearFailed = false;
+// Set by renderBackend: only a helper whose /health has remove_job knows DELETE /jobs/{id}
+let canRemove = false;
 const ACTION_LABELS = {
   pause: "Pause",
   resume: "Resume",
@@ -13,12 +15,22 @@ const ACTION_LABELS = {
   retry: "Retry",
   open: "Open",
   reveal: "Show in folder",
+  replace: "Replace",
+  skip: "Skip",
+  keep: "Keep both",
+};
+// Hover text for the decisions on a job waiting because its file already exists
+const DECISION_TIPS = {
+  replace: "Download it and replace the file that's there",
+  skip: "Keep the file that's there and don't download",
+  keep: "Download it and save it beside the file that's there, as a numbered copy",
 };
 const ACTIONS_BY_STATUS = {
   queued: ["cancel"],
   downloading: ["pause", "cancel"],
   processing: ["cancel"],
   paused: ["resume", "cancel"],
+  waiting: ["replace", "skip", "keep", "cancel"],
   complete: ["open", "reveal"],
   error: ["retry"],
   cancelled: ["retry"],
@@ -29,6 +41,7 @@ const els = {
   title: document.getElementById("status-title"),
   meta: document.getElementById("status-meta"),
   start: document.getElementById("start-btn"),
+  retry: document.getElementById("setup-btn"),
   update: document.getElementById("update-btn"),
   options: document.getElementById("options-btn"),
   message: document.getElementById("message"),
@@ -42,7 +55,7 @@ const els = {
 // Rows are updated in place so a button under the cursor survives the once-a-second refresh.
 const blocks = new Map();
 const rows = new Map();
-const busy = {start: false, update: false};
+const busy = {start: false, update: false, setup: false};
 let messageTimer = null;
 
 /**
@@ -107,11 +120,17 @@ function formatTag(options) {
 // Common yt-dlp failures, reworded with what to do about them. yt-dlp's messages run to
 // several lines with FAQ links; the full text stays on the row's tooltip. Age checks come
 // before the generic sign-in match, since YouTube words both as "Sign in to confirm...".
+// Newer helpers reword these themselves (core.JobErrorMessage, same wording), so this
+// list is the fallback for older helpers.
 const KNOWN_ERRORS = [
-  [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in settings"],
-  [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in settings"],
+  [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in the add-on's settings"],
+  [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in the add-on's settings"],
   [/private video/i, "Private video: turn on Use Firefox cookies if your account has access"],
   [/members[- ]only|join this channel/i, "Members-only: turn on Use Firefox cookies if your account is a member"],
+  [
+    /could not copy .*cookie|cookie.*(is )?locked|database is locked/i,
+    "Close Firefox's other profiles or restart Firefox, then retry (couldn't read Firefox cookies)",
+  ],
   [/premieres? in|live event will begin|will begin in/i, "Not out yet: an upcoming premiere or stream"],
   [/video unavailable|no longer available|has been removed/i, "Video unavailable"],
 ];
@@ -146,11 +165,18 @@ function metaText(job) {
     case "processing":
       if (format.isConverting(job)) return format.convertingMeta(job);
       return job.kind === "audio" ? "Converting audio..." : "Merging video and audio...";
+    // The helper reads the next queued videos' details while others download (older helpers
+    // send no details), so these start without their own Preparing wait
+    case "queued":
+      if (job.details === "reading") return `${label} · Reading details...`;
+      if (job.details === "ready") return `${label} · Ready`;
+      return label;
     case "paused":
       return `${label} at ${format.percent(job.percent)}`;
-    // The title and full bar already say it finished; the filename is on the Open button's tooltip
+    // The title and full bar already say it finished; the filename is on the Open button's
+    // tooltip. A skipped one says why nothing downloaded.
     case "complete":
-      return "";
+      return job.skipped === true ? "Already downloaded" : "";
     case "error":
       return shortError(job.error);
     default:
@@ -161,7 +187,8 @@ function metaText(job) {
 /**
  * Run a job action through the background and report failures.
  * @param {string} id - Job id.
- * @param {string} action - pause|resume|cancel|retry|open|reveal.
+ * @param {string} action - pause|resume|cancel|retry|open|reveal|remove, or replace|skip|keep
+ *   for a job waiting because its file exists.
  * @param {HTMLButtonElement} button - Button to disable while the request runs.
  */
 async function runAction(id, action, button) {
@@ -194,8 +221,15 @@ function createRow(id) {
   row.details = el("dl", "job-details muted small");
   row.details.id = `job-details-${id}`;
   row.more.setAttribute("aria-controls", row.details.id);
+  // Forgets this one finished row; updateRow shows it only for a helper that has the route
+  row.remove = el("button", "job-remove", "×");
+  row.remove.type = "button";
+  row.remove.title = "Remove from list";
+  row.remove.setAttribute("aria-label", row.remove.title);
+  row.remove.hidden = true;
+  row.remove.addEventListener("click", () => runAction(id, "remove", row.remove));
   const head = el("div", "job-head");
-  head.append(row.title, row.tag, row.more);
+  head.append(row.title, row.tag, row.more, row.remove);
   const bar = el("div", "bar");
   row.fill = el("span");
   bar.append(row.fill);
@@ -234,17 +268,85 @@ function outputContainer(options) {
   return Number(options.max_size_mb) > 0 ? "MP4" : String(options.container || "").toUpperCase();
 }
 
+// Language names for dub tracks' codes ("es-US" > "American Spanish"), in the browser's language
+const languageNames = (() => {
+  try {
+    return new Intl.DisplayNames(undefined, {type: "language"});
+  } catch {
+    return null;
+  }
+})();
+
 /**
- * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the
- * format id and size, a size-limited job's re-encode, the clip and what gets embedded.
+ * Name a language code, or return the code when the browser doesn't know it.
+ * @param {string} code - BCP 47 code, such as "en" or "es-US".
+ * @returns {string} The language's name.
+ */
+function languageName(code) {
+  try {
+    return (languageNames && languageNames.of(code)) || code;
+  } catch {
+    return code;
+  }
+}
+
+/**
+ * List the embeds a job asked for that go into its file, each with what it holds for the
+ * tooltip. Subtitles, dubbed audio and chapters depend on the video, and one the video turns out
+ * to have none of is left out. The helper reports dubs before the download starts, so once the
+ * format is picked an unreported dub list means one track. Subtitles and chapters arrive just
+ * after the format, so they count as missing only once the job has finished without them.
  * @param {object} job - Job from the backend.
- * @returns {Array<Array<string>>} Label, text and an optional tooltip per line.
+ * @param {boolean} known - Whether yt-dlp has picked the format.
+ * @returns {Array<Array<string>>} Label and tooltip ("" for none) per embed.
+ */
+function embedParts(job, known) {
+  const options = job.options || {};
+  const got = job.embedded || {};
+  const parts = [];
+  for (const {key, label} of constants.METADATA) {
+    if (options[key] !== true || constants.metadataBlocked(key, options)) continue;
+    if (key === "embed_subs") {
+      const subs = got.subtitles;
+      if (Array.isArray(subs) ? subs.length === 0 : FINISHED.has(job.status)) continue;
+      parts.push([label, Array.isArray(subs) ? subs.join(", ") : ""]);
+    } else if (key === "embed_dubs") {
+      // One language is just the original: the video had no dubs the uploader recorded. With
+      // no list, the dubs are unknown until the format is picked, and missing once it is or
+      // once the job has ended without one.
+      const dubs = got.dubs;
+      if (Array.isArray(dubs) ? dubs.length < 2 : known || FINISHED.has(job.status)) continue;
+      const names = Array.isArray(dubs) ? dubs.map((code, i) => languageName(code) + (i === 0 ? " (original)" : "")) : [];
+      parts.push([label, names.join(", ")]);
+    } else if (key === "embed_chapters") {
+      const count = got.chapters;
+      if (typeof count === "number" ? count < 1 : FINISHED.has(job.status)) continue;
+      parts.push([label, typeof count === "number" ? `${count} chapter${count === 1 ? "" : "s"}` : ""]);
+    } else {
+      parts.push([label, ""]);
+    }
+  }
+  return parts;
+}
+
+/**
+ * Describe what a job downloads and how, for its details: the streams yt-dlp picked, the file
+ * type and size, a size-limited job's re-encode, the clip and what gets embedded. A completed
+ * job adds the file it saved, and a failed one yt-dlp's full error when the row shows a
+ * shorter message.
+ * @param {object} job - Job from the backend.
+ * @returns {Array<Array<string|Array<Array<string>>>>} Label, text and an optional tooltip per
+ *   line. The Embeds line's text is a list of label and tooltip pairs instead.
  */
 function detailLines(job) {
   const lines = [];
   const options = job.options || {};
   const f = job.format;
-  if (f && typeof f === "object") {
+  const known = Boolean(f && typeof f === "object");
+  // A merged format id is the video's id then one per audio track, so "401+140-19+251-0" is
+  // the original sound plus one dub
+  const tracks = known && format.codecName(f.vcodec) && f.format_id ? String(f.format_id).split("+").length - 1 : 1;
+  if (known) {
     const video = format.codecName(f.vcodec);
     if (video) {
       const parts = [video];
@@ -253,7 +355,7 @@ function detailLines(job) {
       if (f.dynamic_range && f.dynamic_range !== "SDR") parts.push(f.dynamic_range);
       const rate = format.bitrate(f.vbr);
       if (rate) parts.push(rate);
-      lines.push(["Video", parts.join(" · "), f.vcodec]);
+      lines.push(["Video", parts.join(" · ")]);
     }
     const audio = format.codecName(f.acodec);
     if (audio) {
@@ -263,22 +365,23 @@ function detailLines(job) {
       if (layout) parts.push(layout);
       const rate = format.bitrate(f.abr);
       if (rate) parts.push(rate);
-      lines.push(["Audio", parts.join(" · "), f.acodec]);
+      if (tracks > 1) parts.push(`${tracks} tracks`);
+      lines.push(["Audio", parts.join(" · "), tracks > 1 ? "The original sound first, then one track per dub" : ""]);
     }
     // The streams' own container, then the file's when the merge or conversion changes it
     const ext = String(f.ext || "").toUpperCase();
     const out = outputContainer(options);
     const parts = [];
-    if (f.format_id) parts.push(f.format_id);
     if (ext) parts.push(out && ext !== out ? `${ext} > ${out}` : ext);
     const size = f.filesize > 0 ? format.bytes(f.filesize) : "";
     if (size) parts.push(f.size_approx ? `~${size}` : size);
-    if (parts.length) lines.push(["Format", parts.join(" · "), "yt-dlp format id, then the source container and size before any conversion"]);
+    const tip = size ? "Size before any conversion" + (f.size_approx ? ", estimated" : "") : "";
+    if (parts.length) lines.push(["File", parts.join(" · "), tip]);
   } else if (f === undefined) {
     // A helper older than 2.12.0 sends no format field at all
-    lines.push(["Format", "Update the helper to see format details"]);
+    lines.push(["File", "Update the helper to see format details"]);
   } else {
-    lines.push(["Format", FINISHED.has(job.status) ? "Not known" : "Not picked yet"]);
+    lines.push(["File", FINISHED.has(job.status) ? "Not known" : "Not picked yet"]);
   }
 
   const c = job.converted;
@@ -297,8 +400,17 @@ function detailLines(job) {
   const end = Number(options.clip_end) || 0;
   if (start > 0 || end > 0) lines.push(["Clip", `${format.clock(start)}-${end > 0 ? format.clock(end) : "end"}`]);
 
-  const embedded = constants.METADATA.filter(({key}) => options[key] === true && !constants.metadataBlocked(key, options));
-  lines.push(["Embeds", embedded.length ? embedded.map(({label}) => label).join(", ") : "Nothing"]);
+  const embeds = embedParts(job, known);
+  lines.push(["Embeds", embeds.length ? embeds : "Nothing"]);
+  // A fallback the helper took instead of failing; older helpers never send one
+  if (typeof job.warning === "string" && job.warning) lines.push(["Note", job.warning]);
+  // Plain lines, not tooltips, so the name and yt-dlp's raw error can be selected and copied
+  if (job.status === "waiting" && typeof job.existing === "string" && job.existing) {
+    lines.push(["Already there", job.existing.split(/[\\/]/).pop()]);
+  }
+  if (job.status === "complete" && job.filename) lines.push(["Saved as", job.filename]);
+  const raw = job.status === "error" && typeof job.detail === "string" ? job.detail.trim() : "";
+  if (raw && raw !== metaText(job)) lines.push(["Error", raw]);
   return lines;
 }
 
@@ -313,14 +425,98 @@ function renderDetails(row, job) {
   const key = JSON.stringify(lines);
   if (row.detailsKey === key) return;
   row.detailsKey = key;
+  if (row.details.contains(tipTarget)) hideTip();
   row.details.replaceChildren(
     ...lines.flatMap(([label, text, tip]) => {
-      const value = el("dd", "", text);
-      if (tip) value.title = tip;
+      const value = el("dd");
+      if (Array.isArray(text)) {
+        text.forEach(([part, partTip], i) => {
+          if (i > 0) value.append(", ");
+          value.append(partTip ? withTip(el("span", "", part), partTip) : part);
+        });
+      } else {
+        value.textContent = text;
+        if (tip) withTip(value, tip);
+      }
       return [el("dt", "", label), value];
     }),
   );
 }
+
+// One tooltip for the details in place of the browser's own, whose tiny text is hard to read
+// in a popup. It is fixed to the window, so the job list's scrolling can't clip it.
+const tip = el("div", "tip");
+tip.id = "detail-tip";
+tip.setAttribute("role", "tooltip");
+tip.hidden = true;
+document.body.append(tip);
+let tipTarget = null;
+
+/**
+ * Give a details item a tooltip, reachable by keyboard too.
+ * @param {HTMLElement} node - The item.
+ * @param {string} text - Tooltip text.
+ * @returns {HTMLElement} The same item.
+ */
+function withTip(node, text) {
+  node.dataset.tip = text;
+  node.tabIndex = 0;
+  return node;
+}
+
+/**
+ * Show the tooltip for an item: above it, where the mouse pointer (which hangs down and right
+ * from its tip) can't cover it, or below it when the popup has no room above. Below, it also
+ * clears the pointer by the cursor's height. Shifted left as needed to stay inside the popup.
+ * @param {HTMLElement} target - An element with a data-tip.
+ * @param {number} [pointerY] - The pointer's y for a hover; absent for keyboard focus.
+ */
+function showTip(target, pointerY) {
+  if (tipTarget === target) return;
+  hideTip();
+  tipTarget = target;
+  tip.textContent = target.dataset.tip;
+  tip.hidden = false;
+  target.setAttribute("aria-describedby", tip.id);
+  // From the corner, so its width is measured unwrapped rather than squeezed against an edge
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+  const box = target.getBoundingClientRect();
+  const margin = 6;
+  const gap = 6;
+  // A cursor arrow is about 20px tall below its tip
+  const cursor = 24;
+  const left = Math.max(margin, Math.min(box.left, window.innerWidth - tip.offsetWidth - margin));
+  const above = box.top - gap - tip.offsetHeight;
+  const below = Math.max(box.bottom + gap, pointerY === undefined ? 0 : pointerY + cursor);
+  const top = above >= margin ? above : Math.max(margin, Math.min(below, window.innerHeight - tip.offsetHeight - margin));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+/** Hide the tooltip. */
+function hideTip() {
+  if (tipTarget) tipTarget.removeAttribute("aria-describedby");
+  tipTarget = null;
+  tip.hidden = true;
+}
+
+/**
+ * Show or hide the tooltip for whatever the pointer or focus moved onto.
+ * @param {Event} event - pointerover or focusin.
+ */
+function followTip(event) {
+  const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+  if (target) showTip(target, event.type === "pointerover" ? event.clientY : undefined);
+  else hideTip();
+}
+
+document.addEventListener("pointerover", followTip);
+document.addEventListener("focusin", followTip);
+document.addEventListener("focusout", hideTip);
+document.documentElement.addEventListener("pointerleave", hideTip);
+// Capture, since scroll doesn't bubble: the job list scrolls inside the popup
+document.addEventListener("scroll", hideTip, true);
 
 /**
  * Bring up a job's video: switch to a tab already on it (in any window), or open it in a new tab.
@@ -365,10 +561,12 @@ function updateRow(row, job) {
   }
   row.channel.textContent = channel;
   row.channel.title = channel;
+  row.remove.hidden = !(canRemove && FINISHED.has(job.status));
   row.job = job;
   if (row.expanded) renderDetails(row, job);
   row.tag.textContent = formatTag(job.options);
   row.el.dataset.status = job.status;
+  row.el.toggleAttribute("data-skipped", job.status === "complete" && job.skipped === true);
   const pct = job.status === "complete" ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));
   row.fill.style.width = `${pct}%`;
   const meta = metaText(job);
@@ -383,6 +581,7 @@ function updateRow(row, job) {
     const button = el("button", "btn", ACTION_LABELS[action]);
     button.type = "button";
     if (action === "open" && job.filename) button.title = `Open ${job.filename}`;
+    if (DECISION_TIPS[action]) button.title = DECISION_TIPS[action];
     button.addEventListener("click", () => runAction(job.id, action, button));
     row.actions.append(button);
   }
@@ -457,7 +656,19 @@ function setCollapsed(block, collapsed) {
 }
 
 /**
- * Run one action on several jobs of a group, for Cancel all and Retry failed.
+ * Whether Pause all stops a job. Queued items pause too, or the helper would start them as
+ * the downloading ones stop; a job already processing is left to finish, as its row offers
+ * no Pause either.
+ * @param {object} job - Job from the backend.
+ * @returns {boolean} True for a downloading or queued job.
+ */
+function pausable(job) {
+  return job.status === "downloading" || job.status === "queued";
+}
+
+/**
+ * Run one action on several jobs of a group, for Pause all, Resume all, Cancel all, Retry
+ * failed and the decisions for every waiting item (Replace all, Skip all, Keep all).
  * @param {Array<object>} jobs - Jobs to act on.
  * @param {string} action - Job action.
  * @param {HTMLButtonElement} button - Button to disable while the requests run.
@@ -466,17 +677,20 @@ async function runGroupAction(jobs, action, button) {
   button.disabled = true;
   // A playlist can hold 2000 jobs. All at once, the requests queue behind Firefox's few
   // connections per host and the later ones time out, so they go GROUP_ACTION_BATCH at a time.
-  // Running jobs are cancelled last: cancelling one frees a slot, which would start a queued
-  // job only for its own cancel to kill it moments later.
+  // Running jobs are cancelled or paused last: stopping one frees a slot, which would start a
+  // queued job only for its own cancel or pause to stop it moments later.
   const running = (job) => job.status === "downloading" || job.status === "processing";
-  const order = action === "cancel" ? [...jobs.filter((job) => !running(job)), ...jobs.filter(running)] : jobs;
+  const stops = action === "cancel" || action === "pause";
+  const order = stops ? [...jobs.filter((job) => !running(job)), ...jobs.filter(running)] : jobs;
   const results = [];
   for (let i = 0; i < order.length; i += GROUP_ACTION_BATCH) {
     const batch = order.slice(i, i + GROUP_ACTION_BATCH);
     results.push(...(await Promise.all(batch.map((job) => send({type: "jobAction", id: job.id, action})))));
   }
   button.disabled = false;
-  const failed = results.find((res) => !res.ok);
+  // A 409 is a job that changed state since the last poll (finished, or paused by hand), so
+  // the action no longer applies to it; only other failures are worth reporting
+  const failed = results.find((res) => !res.ok && res.status !== 409);
   if (failed) showMessage(failed.error);
 }
 
@@ -493,6 +707,7 @@ function updateGroup(block, entry) {
   // Both kinds of stopped item are what Retry restarts
   const failed = jobs.filter((job) => job.status === "error" || job.status === "cancelled");
   const active = jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status));
+  const waiting = jobs.filter((job) => job.status === "waiting");
   const running = jobs.some((job) => job.status === "downloading" || job.status === "processing");
   const tags = new Set(jobs.map((job) => formatTag(job.options)));
 
@@ -503,6 +718,7 @@ function updateGroup(block, entry) {
   parts.push(`${done.length} of ${jobs.length} done`);
   if (errored) parts.push(`${errored} failed`);
   if (cancelled) parts.push(`${cancelled} cancelled`);
+  if (waiting.length) parts.push(`${waiting.length} already exist${waiting.length === 1 ? "s" : ""}`);
   block.sub.textContent = parts.join(" · ");
   block.el.classList.toggle("same-tag", tags.size === 1);
 
@@ -516,6 +732,7 @@ function updateGroup(block, entry) {
   block.fill.style.width = `${total / jobs.length}%`;
   let state = "active";
   if (!active.length) state = errored ? "error" : cancelled ? "cancelled" : "complete";
+  else if (!running && waiting.length) state = "waiting";
   else if (!running && active.every((job) => job.status === "paused" || job.status === "queued") && active.some((job) => job.status === "paused")) state = "paused";
   block.el.dataset.status = state;
 
@@ -527,6 +744,9 @@ function updateGroup(block, entry) {
   // clicks read block.jobs, so they act on the latest state
   block.jobs = jobs;
   const labels = [];
+  if (waiting.length) labels.push("replace", "skip", "keep");
+  if (jobs.some(pausable)) labels.push("pause");
+  if (jobs.some((job) => job.status === "paused")) labels.push("resume");
   if (active.length) labels.push("cancel");
   else if (failed.length) labels.push("retry");
   if (done.length) labels.push("reveal");
@@ -541,20 +761,38 @@ function updateGroup(block, entry) {
 /**
  * Build one group-wide action button.
  * @param {object} block - Group block from {@link getBlock}.
- * @param {"cancel"|"retry"|"reveal"} action - Cancel every active item, retry every failed or
- *   cancelled one, or show the group's folder (through its first finished file).
+ * @param {"pause"|"resume"|"cancel"|"retry"|"reveal"|"replace"|"skip"|"keep"} action - Pause
+ *   every downloading or queued item, resume every paused one, cancel every active one, retry
+ *   every failed or cancelled one, show the group's folder (through its first finished file), or
+ *   make one decision for every item waiting because its file exists.
  * @param {string} retryLabel - Label for the retry button: Retry failed, Retry cancelled or Retry all.
  * @returns {HTMLButtonElement} The button.
  */
 function groupButton(block, action, retryLabel) {
-  const label = {cancel: "Cancel all", retry: retryLabel, reveal: "Show folder"}[action];
-  const button = el("button", "btn", label);
+  const labels = {
+    pause: "Pause all",
+    resume: "Resume all",
+    cancel: "Cancel all",
+    retry: retryLabel,
+    reveal: "Show folder",
+    replace: "Replace all",
+    skip: "Skip all",
+    keep: "Keep all",
+  };
+  const button = el("button", "btn", labels[action]);
   button.type = "button";
+  if (DECISION_TIPS[action]) button.title = `For every video whose file is already there: ${DECISION_TIPS[action].toLowerCase()}`;
   button.addEventListener("click", () => {
     const jobs = block.jobs || [];
     if (action === "reveal") {
       const done = jobs.find((job) => job.status === "complete");
       if (done) runAction(done.id, "reveal", button);
+    } else if (action === "pause") {
+      runGroupAction(jobs.filter(pausable), "pause", button);
+    } else if (action === "resume") {
+      runGroupAction(jobs.filter((job) => job.status === "paused"), "resume", button);
+    } else if (DECISION_TIPS[action]) {
+      runGroupAction(jobs.filter((job) => job.status === "waiting"), action, button);
     } else if (action === "cancel") {
       runGroupAction(jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status)), "cancel", button);
     } else {
@@ -645,6 +883,8 @@ function renderJobs(jobs) {
   els.clear.textContent = clearFailed ? "Clear failed" : "Clear finished";
   els.clear.disabled = done.length === 0;
   els.summary.textContent = jobs.length ? `${active} active · ${finished} finished` : "";
+  // A removed row fires no focusout, so its tooltip would stay up
+  if (tipTarget && !tipTarget.isConnected) hideTip();
 }
 
 /**
@@ -672,6 +912,12 @@ function renderHelperLink(text) {
 function renderBackend(backend) {
   const health = backend && backend.reachable ? backend.health : null;
   els.dot.className = health ? "dot ok" : "dot bad";
+  const setup = health ? format.setupStatus(health) : null;
+  canRemove = Boolean(health && health.remove_job === true);
+  // Only a helper that reports setup_retry has POST /setup
+  els.retry.hidden = !(setup && setup.state === "error" && health.setup_retry === true);
+  els.retry.disabled = busy.setup;
+  els.retry.textContent = busy.setup ? "Retrying..." : "Try again";
   if (!health) {
     const starting = busy.start || (backend && backend.reachable === null);
     const missing = !starting && backend && backend.code === constants.HELPER_MISSING;
@@ -691,12 +937,13 @@ function renderBackend(backend) {
   }
   els.start.hidden = true;
   // First-run setup: the background refreshes /health every 2s and rebroadcasts progress
-  const setup = format.setupStatus(health);
   if (setup) {
     els.dot.className = setup.state === "error" ? "dot bad" : "dot busy";
     els.title.textContent = setup.state === "error" ? "Setting up yt-dlp and ffmpeg failed" : setup.text;
-    els.meta.textContent = setup.state === "error" ? setup.text : "Downloads can start once setup finishes.";
-    els.meta.title = els.meta.textContent;
+    // The title already says setup failed, so the meta line gives only the reason
+    els.meta.textContent = setup.state === "error" ? setup.message : "Downloads can start once setup finishes.";
+    // The raw error behind the helper's plain message, which older helpers don't send
+    els.meta.title = (setup.state === "error" && setup.detail) || els.meta.textContent;
     els.update.hidden = true;
     return;
   }
@@ -713,7 +960,7 @@ function renderBackend(backend) {
   }
   els.title.textContent = `Backend running (v${health.version})`;
   const parts = [`yt-dlp ${health.yt_dlp_version}`];
-  parts.push(health.ffmpeg ? "ffmpeg found" : "ffmpeg missing: MP3, above 720p and max size unavailable");
+  parts.push(health.ffmpeg ? "ffmpeg found" : constants.FFMPEG_MISSING);
   els.meta.textContent = parts.join(" · ");
   els.meta.title = els.meta.textContent;
 }
@@ -741,6 +988,17 @@ els.start.addEventListener("click", async () => {
   else if (res.data.code === constants.HELPER_MISSING) showMessage("Still not found. Run the helper, then check again.");
   else if (!res.data.reachable) showMessage(res.data.error || "Backend did not start. Check that the VidGrab helper is installed.");
   renderBackend(res.ok ? res.data : {reachable: false});
+});
+
+els.retry.addEventListener("click", async () => {
+  busy.setup = true;
+  els.retry.disabled = true;
+  els.retry.textContent = "Retrying...";
+  const res = await send({type: "retrySetup"});
+  busy.setup = false;
+  if (!res.ok) showMessage(res.error);
+  const latest = await send({type: "getJobs"});
+  if (latest.ok) render(latest.data);
 });
 
 els.update.addEventListener("click", async () => {

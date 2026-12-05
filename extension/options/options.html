@@ -54,8 +54,8 @@
             <legend>Metadata</legend>
             <p class="hint">
               What gets embedded in the file. The panel starts from this and can change it per video. Each one needs
-              ffmpeg, as does the stream summary every file gets in its comment. A max size skips the thumbnail and subtitles, a clip skips chapters and subtitles, and audio skips
-              subtitles.
+              ffmpeg, as does the stream summary every file gets in its comment. A max size skips the thumbnail, subtitles
+              and dubbed audio, a clip skips chapters and subtitles, and audio skips subtitles and dubbed audio.
             </p>
             <div class="metadata-checks" id="metadata-checks"></div>
           </fieldset>
@@ -96,6 +96,32 @@
         </section>
 
         <section class="card">
+          <h2><span class="icon" aria-hidden="true">💾</span>Saving files</h2>
+          <div class="grid wide">
+            <label class="needs-file-handling"
+              >Download folder
+              <span class="folder-row">
+                <input type="text" id="download_dir" name="download_dir" spellcheck="false" placeholder="Downloads (default)" />
+                <button type="button" class="btn" id="browse-folder" hidden>Browse...</button>
+              </span>
+              <span class="hint"
+                >A full path such as D:\Videos, or blank for your Downloads folder. Playlists get their own folder inside it. If
+                the folder is missing or can't be written to, downloads go to Downloads and say so.</span
+              >
+            </label>
+            <label class="needs-file-handling"
+              >When a file already exists
+              <select id="file_exists" name="file_exists"></select>
+              <span class="hint" id="file-exists-hint"></span>
+            </label>
+          </div>
+          <p class="hint callout warn" id="file-handling-hint" hidden>
+            This helper is too old for these settings and always saves to Downloads, numbering a name that's taken. Download the
+            latest helper to use them.
+          </p>
+        </section>
+
+        <section class="card">
           <h2><span class="icon" aria-hidden="true">📂</span>Playlists</h2>
           <div class="grid">
             <label
@@ -118,6 +144,13 @@
             </label>
           </div>
           <p class="hint">Helpers before 2.10.0 ignore these and keep 200, 1000 and 500.</p>
+          <label class="check needs-file-handling">
+            <input type="checkbox" id="number_prefix" name="number_prefix" />
+            <span
+              >Number playlist files
+              <span class="hint">Starts each file name with its place in the list, such as "07 - Title", so they sort in order.</span></span
+            >
+          </label>
         </section>
 
         <details class="card collapsible">

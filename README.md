@@ -23,7 +23,7 @@ The order doesn't matter and no restart is needed. On first run the helper downl
 
 ## Using it
 
-Click **Download** next to Like for your default format, or the arrow beside it for the options panel. Playlists get a **Download playlist** button in the header, and every video card's three-dot menu gets **Download with VidGrab**. Progress, pause and retry are in the toolbar popup.
+Click **Download** next to Like for your default format, or the arrow beside it for the options panel. Playlists get a **Download playlist** button in the header, and every video card's three-dot menu gets **Download with VidGrab**, with the presets and the full panel a click away. Progress, pause and retry are in the toolbar popup.
 
 ## More
 

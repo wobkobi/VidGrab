@@ -3,7 +3,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 YTDL.constants = (function () {
   // Bump when a stored value needs migrating; see mergeSettings
-  const SETTINGS_VERSION = 2;
+  const SETTINGS_VERSION = 3;
 
   const DEFAULT_SETTINGS = Object.freeze({
     version: SETTINGS_VERSION,
@@ -34,6 +34,12 @@ YTDL.constants = (function () {
     cookies: false,
     auto_update: true,
     notifications: true,
+    // What a download does when its file is already there; see FILE_EXISTS
+    file_exists: "ask",
+    // Start each playlist video's file name with its position, "07 - Title"
+    number_prefix: false,
+    // Folder downloads are saved to; "" is the helper's default, the user's Downloads folder
+    download_dir: "",
     selectors: Object.freeze({
       watchContainer: "#top-level-buttons-computed",
       // After YouTube's own buttons, so the like/dislike pill stays the row's first child and
@@ -114,13 +120,27 @@ YTDL.constants = (function () {
     {value: "last", label: "After the other buttons"},
   ];
 
-  const ACTIVE_STATUSES = ["queued", "downloading", "processing", "paused"];
+  // What a download does when a file with its name is already there. "ask" leaves it waiting
+  // for a decision in the popup; "keep" saves the new one beside it as "Title (2)"
+  const FILE_EXISTS = [
+    {value: "ask", label: "Ask", title: "The download waits in the popup until you choose Replace, Skip or Keep both."},
+    {value: "skip", label: "Skip", title: "Nothing is downloaded. The popup's Open and Show in folder use the file that's there."},
+    {value: "replace", label: "Replace", title: "The new file replaces that video's earlier download once it has fully downloaded. Any other file with the name is kept and the new one saved beside it."},
+    {value: "keep", label: "Keep both", title: 'The new file is saved beside the old one as "Title (2)".'},
+  ];
+
+  // Match MaxDownloadDirLength in the helper's core/models.go
+  const MAX_FOLDER_LENGTH = 500;
+
+  // "waiting" holds no download slot, but still counts as active: the download isn't finished
+  const ACTIVE_STATUSES = ["queued", "downloading", "processing", "paused", "waiting"];
 
   const STATUS_LABELS = {
     queued: "Queued",
     downloading: "Downloading",
     processing: "Processing",
     paused: "Paused",
+    waiting: "File already exists",
     complete: "Complete",
     error: "Failed",
     cancelled: "Cancelled",
@@ -149,7 +169,7 @@ YTDL.constants = (function () {
   // when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
   // version: every release rebuilds the helper, so that would ask for a reinstall on every
   // add-on-only patch.
-  const MIN_HELPER_VERSION = "2.13.0";
+  const MIN_HELPER_VERSION = "2.14.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
@@ -280,6 +300,94 @@ YTDL.constants = (function () {
   }
 
   /**
+   * Name the preset that options match as the panel shows them: under a max size the codec and
+   * container the file really gets (MP4, H.264 unless AV1), and a box the tab or size greys out
+   * as unticked. A clip never blocks a box here, since the clip is per video and never part of
+   * a preset. Panel, options and menu all name a download this way, so they agree.
+   * @param {object} options - Job options or settings defaults.
+   * @returns {string} A {@link DOWNLOAD_PRESETS} value, {@link PRESET_CUSTOM} when none matches.
+   */
+  function presetMatch(options) {
+    const o = {...(options || {}), clip_start: 0, clip_end: 0};
+    if (o.kind === "video" && Number(o.max_size_mb) > 0) {
+      o.container = "mp4";
+      o.codec = o.codec === "av1" ? "av1" : "any";
+    }
+    for (const {key} of METADATA) o[key] = o[key] === true && !metadataBlocked(key, o);
+    return downloadPreset(o);
+  }
+
+  /**
+   * The options as they go to the helper: a metadata choice the download can't carry (a max
+   * size, a clip, an audio file) goes as off, so the job's details list only what is embedded,
+   * and a video max size always saves MP4.
+   * @param {object} options - Job options or settings defaults.
+   * @returns {object} A fresh options object.
+   */
+  function sendableOptions(options) {
+    const sent = {...(options || {})};
+    for (const {key} of METADATA) sent[key] = sent[key] === true && !metadataBlocked(key, sent);
+    if (sent.kind === "video" && Number(sent.max_size_mb) > 0) sent.container = "mp4";
+    return sent;
+  }
+
+  const CODEC_NAMES = {h264: "H.264", vp9: "VP9", av1: "AV1"};
+
+  /**
+   * Write a size in MB the way the size select does: whole GB as GB, otherwise MB.
+   * @param {number} mb - Size in MB.
+   * @returns {string} E.g. "20 MB" or "1 GB".
+   */
+  function sizeText(mb) {
+    return mb >= 1000 && mb % 1000 === 0 ? `${mb / 1000} GB` : `${mb} MB`;
+  }
+
+  /**
+   * Describe a download's streams in a few words, without the embeds.
+   * @param {object} o - Job options or a preset's options.
+   * @returns {string} E.g. "1080p H.264 MP4", "Best MP4 · max 20 MB" or "MP3 320 kbps".
+   */
+  function streamsText(o) {
+    if (o.kind === "audio") {
+      const fmt = String(o.audio_format || "").toUpperCase();
+      return o.audio_format === "mp3" ? `${fmt} ${o.audio_bitrate} kbps` : fmt;
+    }
+    const size = Number(o.max_size_mb) > 0 ? Number(o.max_size_mb) : 0;
+    const codec = size && o.codec !== "av1" ? "" : CODEC_NAMES[o.codec] || "";
+    const parts = [o.quality === "best" ? "Best" : `${o.quality}p`];
+    if (codec) parts.push(codec);
+    parts.push(size ? "MP4" : String(o.container || "").toUpperCase());
+    const text = parts.join(" ");
+    return size ? `${text} · max ${sizeText(size)}` : text;
+  }
+
+  /**
+   * Say what a preset downloads, for the menu's preset rows and the Preset selects' hover text.
+   * @param {string} value - A {@link DOWNLOAD_PRESETS} value.
+   * @returns {string} E.g. "1080p H.264 MP4 · Tags, Cover", or "" for Custom.
+   */
+  function presetSummary(value) {
+    const options = presetOptions(value);
+    if (!options) return "";
+    const embeds = METADATA.filter(({key}) => options[key] && !metadataBlocked(key, options)).map(({short}) => short);
+    return embeds.length ? `${streamsText(options)} · ${embeds.join(", ")}` : streamsText(options);
+  }
+
+  /**
+   * Short name for the saved defaults: their preset, or the streams when they match none.
+   * @param {object} defaults - Settings defaults.
+   * @returns {string} E.g. "Movie", "1080p MP4" or "Best MP4 · max 37 MB".
+   */
+  function defaultsLabel(defaults) {
+    const value = presetMatch(defaults);
+    if (value !== PRESET_CUSTOM) return DOWNLOAD_PRESETS.find((p) => p.value === value).label;
+    return streamsText(defaults || {});
+  }
+
+  // What a missing ffmpeg rules out, for the popup's and options page's status lines
+  const FFMPEG_MISSING = "ffmpeg missing: MP3, video above 720p, max size, clips and embeds are unavailable";
+
+  /**
    * Parse a typed custom max size. Only whole numbers within {@link LIMITS} count, so
    * "12.5", "0" and "5000" are rejected rather than rounded or clamped behind the user's back.
    * @param {unknown} raw - Input value (string or number).
@@ -315,6 +423,49 @@ YTDL.constants = (function () {
     if (choice === MAX_SIZE_CUSTOM) return parseMaxSize(custom);
     const n = Number(choice);
     return Number.isInteger(n) && n > 0 ? n : 0;
+  }
+
+  /**
+   * Parse a typed download folder: blank for the default folder, otherwise a full Windows path
+   * ("D:\Videos" or a "\\server\share" network path). The helper checks that the folder
+   * exists and can be written to when each download starts.
+   * @param {unknown} raw - Input value.
+   * @returns {string|null} The trimmed path ("" for the default), or null when it isn't a full path.
+   */
+  function parseFolder(raw) {
+    if (typeof raw !== "string") return null;
+    const text = raw.trim();
+    if (!text) return "";
+    if (text.length > MAX_FOLDER_LENGTH || [...text].some((ch) => ch.charCodeAt(0) < 32)) return null;
+    // "\\?\" and "\\.\" device paths look like network paths but skip Windows' path checks;
+    // the helper refuses them too
+    if (/^[\\/]{2}[?.][\\/]/.test(text)) return null;
+    // The helper turns away a folder with ".." in it, so say so here rather than letting the
+    // download fall back to Downloads
+    if (text.includes("..")) return null;
+    return /^[a-z]:[\\/]/i.test(text) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(text) ? text : null;
+  }
+
+  /**
+   * The settings every download sends with its options, so the helper names and places the file
+   * the way the options page says.
+   * @param {object} settings - Merged settings.
+   * @returns {{file_exists: string, number_prefix: boolean, download_dir: string}} Options fields.
+   */
+  function fileOptions(settings) {
+    return {file_exists: settings.file_exists, number_prefix: settings.number_prefix, download_dir: settings.download_dir};
+  }
+
+  /**
+   * Build the playlist page URL for a list id, the one the playlist page's button downloads.
+   * Mixes (ids starting with RD, "My Mix" is RDMM) are endless and made up for each viewer, and
+   * TL ids are temporary queues; neither has a playlist page, so both give null.
+   * @param {unknown} list - The `list` parameter of a link or page.
+   * @returns {string|null} The canonical playlist URL, or null for a mix, a queue or a malformed id.
+   */
+  function playlistUrl(list) {
+    if (typeof list !== "string" || !/^[\w-]+$/.test(list) || /^(RD|TL)/.test(list)) return null;
+    return `https://www.youtube.com/playlist?list=${list}`;
   }
 
   /**
@@ -372,6 +523,9 @@ YTDL.constants = (function () {
    * default, which left Return YouTube Dislike's ratio bar under it. Settings saved before
    * version 2 that still say "first" move to "last"; a "first" saved from version 2 on is a
    * deliberate choice and stays.
+   *
+   * Version 3 adds the file settings (file_exists, number_prefix, download_dir). Older settings
+   * have none, so they take the defaults and need no other change.
    * @param {unknown} stored - Value read from storage.local (may be undefined).
    * @returns {object} A complete, validated settings object.
    */
@@ -405,6 +559,9 @@ YTDL.constants = (function () {
       cookies: bool(src.cookies, d.cookies),
       auto_update: bool(src.auto_update, d.auto_update),
       notifications: bool(src.notifications, d.notifications),
+      file_exists: pickEnum(src.file_exists, FILE_EXISTS, d.file_exists),
+      number_prefix: bool(src.number_prefix, d.number_prefix),
+      download_dir: parseFolder(src.download_dir) ?? d.download_dir,
       selectors: {
         watchContainer: text(ss.watchContainer, d.selectors.watchContainer),
         watchInsertion: pickEnum(insertion, WATCH_INSERTIONS, d.selectors.watchInsertion),
@@ -426,6 +583,8 @@ YTDL.constants = (function () {
     MAX_SIZES,
     MAX_SIZE_CUSTOM,
     WATCH_INSERTIONS,
+    FILE_EXISTS,
+    MAX_FOLDER_LENGTH,
     ACTIVE_STATUSES,
     STATUS_LABELS,
     LIMITS,
@@ -442,9 +601,17 @@ YTDL.constants = (function () {
     presetOptions,
     downloadPreset,
     metadataBlocked,
+    presetMatch,
+    sendableOptions,
+    presetSummary,
+    defaultsLabel,
+    FFMPEG_MISSING,
     parseMaxSize,
     maxSizeChoice,
     maxSizeValue,
+    parseFolder,
+    fileOptions,
+    playlistUrl,
     nativeErrorCode,
     mergeSettings,
   };

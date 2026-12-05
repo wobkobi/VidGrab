@@ -76,3 +76,29 @@ test("requests go to the port the native host reported", async () => {
     assert.equal(api.baseUrl(), "http://127.0.0.1:18956");
   }
 });
+
+test("removeJob deletes one job by its encoded id", async () => {
+  const calls = stubFetch(200, {removed: 1});
+  const res = await api.removeJob("a/b");
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].init.method, "DELETE");
+  assert.ok(calls[0].url.endsWith("/jobs/a%2Fb"));
+});
+
+test("resolveJob posts the decision for one job", async () => {
+  const calls = stubFetch(200, {job: {status: "queued"}});
+  const res = await api.resolveJob("a/b", "replace");
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].init.method, "POST");
+  assert.ok(calls[0].url.endsWith("/jobs/a%2Fb/resolve"));
+  assert.deepEqual(JSON.parse(calls[0].init.body), {action: "replace"});
+});
+
+test("pickFolder waits longer than the backend's five-minute window", async () => {
+  assert.ok(api.TIMEOUTS.pickFolder > 300000);
+  const calls = stubFetch(200, {cancelled: true});
+  const res = await api.pickFolder();
+  assert.deepEqual(res.data, {cancelled: true});
+  assert.ok(calls[0].url.endsWith("/pick-folder"));
+  assert.equal(calls[0].init.method, "POST");
+});

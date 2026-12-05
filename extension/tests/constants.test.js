@@ -93,6 +93,7 @@ test("every enum list has unique values and labels", () => {
     constants.CONTAINERS,
     constants.AUDIO_FORMATS,
     constants.AUDIO_BITRATES,
+    constants.FILE_EXISTS,
   ]) {
     assert.equal(new Set(list.map((item) => item.value)).size, list.length);
     for (const item of list) assert.ok(item.label);
@@ -161,8 +162,9 @@ test("helperOutdated flags helpers older than MIN_HELPER_VERSION only", () => {
   assert.equal(constants.helperOutdated("2.5.9"), true);
   assert.equal(constants.helperOutdated(constants.MIN_HELPER_VERSION), false);
   assert.equal(constants.helperOutdated("2.12.9"), true);
-  assert.equal(constants.helperOutdated("2.13.1"), false);
+  assert.equal(constants.helperOutdated("2.13.1"), true);
   assert.equal(constants.helperOutdated("2.14.0"), false);
+  assert.equal(constants.helperOutdated("2.14.1"), false);
   assert.equal(constants.helperOutdated("3.0"), false);
   for (const version of ["dev", "", null, undefined, 2]) assert.equal(constants.helperOutdated(version), false);
 });
@@ -284,4 +286,98 @@ test("mergeSettings keeps boolean metadata defaults only", () => {
   assert.equal(merged.defaults.embed_subs, false);
   assert.equal(merged.defaults.embed_chapters, false);
   assert.equal(merged.defaults.embed_thumbnail, false);
+});
+
+test("presetMatch counts boxes the tab or size greys out as unticked", () => {
+  const music = constants.presetOptions("music");
+  assert.equal(constants.presetMatch({...music, embed_subs: true, embed_dubs: true}), "music");
+  assert.equal(constants.downloadPreset({...music, embed_subs: true}), constants.PRESET_CUSTOM);
+  const discord = constants.presetOptions("discord");
+  assert.equal(constants.presetMatch({...discord, embed_thumbnail: true, container: "mkv", codec: "h264"}), "discord");
+  // A clip is per video, so it never changes the preset
+  assert.equal(constants.presetMatch({...constants.presetOptions("movie"), clip_start: 10}), "movie");
+});
+
+test("sendableOptions drops blocked embeds and forces MP4 under a max size", () => {
+  const sent = constants.sendableOptions({kind: "video", container: "mkv", max_size_mb: 20, embed_tags: true, embed_subs: true});
+  assert.equal(sent.container, "mp4");
+  assert.equal(sent.embed_tags, true);
+  assert.equal(sent.embed_subs, false);
+  assert.equal(sent.embed_dubs, false);
+  const clip = constants.sendableOptions({kind: "video", container: "mkv", max_size_mb: 0, clip_start: 5, embed_chapters: true});
+  assert.equal(clip.container, "mkv");
+  assert.equal(clip.embed_chapters, false);
+});
+
+test("presetSummary describes each preset", () => {
+  assert.equal(constants.presetSummary("standard"), "Best MP4");
+  assert.equal(constants.presetSummary("movie"), "Best MP4 · Tags, Cover, Chapters, Subs, Dubs");
+  assert.equal(constants.presetSummary("music"), "MP3 320 kbps · Tags, Cover, Chapters");
+  assert.equal(constants.presetSummary("discord"), "1080p MP4 · max 20 MB");
+  assert.equal(constants.presetSummary("phone"), "1080p H.264 MP4 · Tags, Cover");
+  assert.equal(constants.presetSummary(constants.PRESET_CUSTOM), "");
+  for (const preset of constants.DOWNLOAD_PRESETS) {
+    if (preset.value !== constants.PRESET_CUSTOM) assert.ok(constants.presetSummary(preset.value), preset.value);
+  }
+});
+
+test("defaultsLabel names the preset, or the streams with any max size", () => {
+  const defaults = constants.DEFAULT_SETTINGS.defaults;
+  assert.equal(constants.defaultsLabel(defaults), "Standard");
+  assert.equal(constants.defaultsLabel({...defaults, quality: "720"}), "720p MP4");
+  assert.equal(constants.defaultsLabel({...defaults, max_size_mb: 37}), "Best MP4 · max 37 MB");
+  assert.equal(constants.defaultsLabel({...defaults, max_size_mb: 1000}), "Best MP4 · max 1 GB");
+  assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "m4a"}), "M4A");
+  assert.equal(constants.defaultsLabel({...defaults, kind: "audio", audio_format: "mp3", audio_bitrate: "192"}), "MP3 192 kbps");
+});
+
+test("mergeSettings gives version 2 settings the file defaults", () => {
+  const merged = constants.mergeSettings({version: 2, cookies: true, selectors: {watchInsertion: "first"}});
+  assert.equal(merged.version, 3);
+  assert.equal(merged.file_exists, "ask");
+  assert.equal(merged.number_prefix, false);
+  assert.equal(merged.download_dir, "");
+  assert.equal(merged.cookies, true);
+  assert.equal(merged.selectors.watchInsertion, "first");
+});
+
+test("mergeSettings keeps valid file settings and drops invalid ones", () => {
+  const kept = constants.mergeSettings({file_exists: "keep", number_prefix: true, download_dir: "  D:/Videos  "});
+  assert.equal(kept.file_exists, "keep");
+  assert.equal(kept.number_prefix, true);
+  assert.equal(kept.download_dir, "D:/Videos");
+  const dropped = constants.mergeSettings({file_exists: "overwrite", number_prefix: "yes", download_dir: "Videos"});
+  assert.equal(dropped.file_exists, "ask");
+  assert.equal(dropped.number_prefix, false);
+  assert.equal(dropped.download_dir, "");
+});
+
+test("parseFolder accepts blank and full Windows paths only", () => {
+  const bs = String.fromCharCode(92);
+  assert.equal(constants.parseFolder("   "), "");
+  assert.equal(constants.parseFolder(`D:${bs}Videos`), `D:${bs}Videos`);
+  assert.equal(constants.parseFolder(" e:/clips "), "e:/clips");
+  assert.equal(constants.parseFolder(`${bs}${bs}server${bs}share`), `${bs}${bs}server${bs}share`);
+  for (const bad of ["Videos", "C:", "C:Videos", `${bs}${bs}server`, `${bs}Videos`, `C:${bs}a\nb`, `${bs}${bs}?${bs}C:${bs}V`, `${bs}${bs}.${bs}C:${bs}V`, "//?/C:/V", `C:${bs}a${bs}..${bs}b`, "D:/a..b", null, 5]) {
+    assert.equal(constants.parseFolder(bad), null, String(bad));
+  }
+  assert.equal(constants.parseFolder("C:/" + "a".repeat(constants.MAX_FOLDER_LENGTH)), null);
+});
+
+test("fileOptions copies the file settings for a job", () => {
+  const settings = constants.mergeSettings({file_exists: "skip", number_prefix: true, download_dir: "D:/V"});
+  assert.deepEqual(constants.fileOptions(settings), {file_exists: "skip", number_prefix: true, download_dir: "D:/V"});
+});
+
+test("a job waiting for a decision counts as active", () => {
+  assert.ok(constants.ACTIVE_STATUSES.includes("waiting"));
+  assert.equal(constants.STATUS_LABELS.waiting, "File already exists");
+});
+
+test("playlistUrl builds playlist pages but not for mixes or queues", () => {
+  assert.equal(constants.playlistUrl("PLabc_def-123"), "https://www.youtube.com/playlist?list=PLabc_def-123");
+  assert.equal(constants.playlistUrl("WL"), "https://www.youtube.com/playlist?list=WL");
+  for (const bad of ["RDdQw4w9WgXcQ", "RDMM", "TLGGabcdefghijkl", "", "PL bad", "PL&x=1", null, undefined, 5]) {
+    assert.equal(constants.playlistUrl(bad), null, String(bad));
+  }
 });

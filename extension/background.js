@@ -20,9 +20,12 @@ const INFO_CACHE_MAX = 50;
 const TOKEN_RETRY_MS = 10000;
 const NOTIFICATION_PREFIX = "ytdl-job:";
 const GROUP_NOTIFICATION_PREFIX = "ytdl-group:";
+const WAIT_NOTIFICATION_PREFIX = "ytdl-wait:";
 const NO_TOKEN_ERROR = "Could not get the backend key from the VidGrab helper. Run the helper once and restart Firefox.";
 const FOREIGN_ERROR = "Another program is using the helper's port and is not the VidGrab helper.";
-const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal"]);
+const JOB_ACTIONS = new Set(["pause", "resume", "cancel", "retry", "open", "reveal", "remove", "replace", "skip", "keep"]);
+// The decisions for a job waiting because its file already exists (POST /jobs/{id}/resolve)
+const RESOLVE_ACTIONS = new Set(["replace", "skip", "keep"]);
 const ACTIVE = new Set(constants.ACTIVE_STATUSES);
 
 // `code` names a known failure the UI handles specially (constants.HELPER_MISSING), with
@@ -331,10 +334,35 @@ function notifyGroup(group) {
 }
 
 /**
+ * Raise a notification that downloads are waiting because their files already exist. The
+ * decision itself is made in the popup.
+ * @param {string} id - Notification id: {@link WAIT_NOTIFICATION_PREFIX} and the job or group id.
+ * @param {string} name - The video's or playlist's title.
+ * @param {number} count - How many of its downloads are waiting.
+ */
+function notifyWaiting(id, name, count) {
+  if (!settings.notifications) return;
+  console.info(`[yt-dl] Notifying ${count} waiting for ${id}`);
+  const what = count > 1 ? `${count} files are already in the folder.` : "The file is already in the folder.";
+  browser.notifications
+    .create(WAIT_NOTIFICATION_PREFIX + id, {
+      type: "basic",
+      iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+      title: count > 1 ? "Files need a decision" : "A file needs a decision",
+      message: `${name}\n${what} Open VidGrab to replace, skip or keep both.`,
+    })
+    .catch((err) => console.warn("[yt-dl] Notification failed:", err));
+}
+
+/**
  * Notify on transitions into complete or error since the previous poll, including jobs
  * that appeared and finished between two polls. Single videos notify per job; a playlist
  * group notifies once, when its last active item finishes, so a long list does
  * not flood the notification centre.
+ *
+ * A job that starts waiting for a decision about an existing file notifies too. A playlist
+ * group raises one such notification for each batch: none while it already had a waiting job
+ * at the previous poll, so items stopping one after another don't each raise their own.
  * @param {Array<object>} jobs - Jobs from the current poll.
  */
 function handleTransitions(jobs) {
@@ -345,20 +373,27 @@ function handleTransitions(jobs) {
       if (ACTIVE.has(job.status)) notified.delete(job.id);
       const prev = lastStatuses.get(job.id);
       const finishedNow = prev !== job.status && (job.status === "complete" || job.status === "error");
+      const waitingNow = prev !== "waiting" && job.status === "waiting";
       if (!job.group_id) {
         if (finishedNow) notifyJob(job);
+        if (waitingNow) notifyWaiting(job.id, job.title || job.url, 1);
         continue;
       }
       let group = groups.get(job.group_id);
       if (!group) {
-        group = {id: job.group_id, title: job.group_title || "Playlist", jobs: [], finishedNow: false};
+        group = {id: job.group_id, title: job.group_title || "Playlist", jobs: [], finishedNow: false, waitingNow: false, waitedBefore: false};
         groups.set(job.group_id, group);
       }
       group.jobs.push(job);
       if (finishedNow) group.finishedNow = true;
+      if (waitingNow) group.waitingNow = true;
+      if (prev === "waiting") group.waitedBefore = true;
     }
     for (const group of groups.values()) {
       if (group.finishedNow && activeCount(group.jobs) === 0) notifyGroup(group);
+      if (group.waitingNow && !group.waitedBefore) {
+        notifyWaiting(group.id, group.title, group.jobs.filter((job) => job.status === "waiting").length);
+      }
     }
   }
   lastStatuses = next;
@@ -569,7 +604,10 @@ const HANDLERS = {
       return {ok: false, error: "Missing download options", status: 400};
     }
     const items = isText(message.items) ? message.items : undefined;
-    const res = await withBackend(() => api.createJobs(message.url, message.options, items));
+    // What to do about an existing file, the number prefix and the folder are options-page
+    // settings, so they go with every download whichever page started it
+    const options = {...message.options, ...constants.fileOptions(settings)};
+    const res = await withBackend(() => api.createJobs(message.url, options, items));
     if (!res.ok) return res;
     poll();
     const data = {jobs: (res.data && res.data.jobs) || []};
@@ -585,7 +623,12 @@ const HANDLERS = {
     if (!isText(message.id)) return {ok: false, error: "Missing job id", status: 400};
     if (!JOB_ACTIONS.has(message.action)) return {ok: false, error: "Unknown action", status: 400};
     if (message.action === "open" || message.action === "reveal") await allowForeground();
-    const res = await withBackend(() => api.jobAction(message.id, message.action));
+    // Remove is DELETE /jobs/{id}, which answers without a job since it is gone
+    const res = await withBackend(() => {
+      if (message.action === "remove") return api.removeJob(message.id);
+      if (RESOLVE_ACTIONS.has(message.action)) return api.resolveJob(message.id, message.action);
+      return api.jobAction(message.id, message.action);
+    });
     if (!res.ok) return res;
     poll();
     return {ok: true, data: {job: res.data && res.data.job}};
@@ -607,6 +650,20 @@ const HANDLERS = {
     await refreshHealth();
     publish();
     return res;
+  },
+
+  async retrySetup() {
+    const res = await withBackend(() => api.retrySetup());
+    // The setup is installing again, so health now polls at the setup interval
+    await refreshHealth();
+    poll();
+    return res;
+  },
+
+  async pickFolder() {
+    // The folder window is the helper's, so it needs the same right to come to the front
+    await allowForeground();
+    return withBackend(() => api.pickFolder());
   },
 
   async settingsChanged() {
@@ -636,6 +693,12 @@ browser.notifications.onClicked.addListener((notificationId) => {
   } else if (notificationId.startsWith(GROUP_NOTIFICATION_PREFIX)) {
     const groupId = notificationId.slice(GROUP_NOTIFICATION_PREFIX.length);
     job = state.jobs.find((item) => item.group_id === groupId && item.status === "complete");
+  } else if (notificationId.startsWith(WAIT_NOTIFICATION_PREFIX)) {
+    // The decision buttons are in the popup; Firefox may refuse to open it from here, and the
+    // badge still counts the waiting download
+    browser.notifications.clear(notificationId);
+    browser.browserAction.openPopup().catch((err) => console.warn("[yt-dl] Could not open the popup:", err && err.message));
+    return;
   } else {
     return;
   }

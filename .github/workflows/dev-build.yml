@@ -1,5 +1,6 @@
-# Publishes the helper from every push to dev as a prerelease, replacing the previous one, so
-# changes can be tried before they ship. GitHub never counts a prerelease as the latest release,
+# Publishes the helper and an unsigned add-on from every push to dev as a prerelease, replacing
+# the previous one, so changes can be tried before they ship. The add-on installs in Nightly or
+# Developer Edition with xpinstall.signatures.required set to false. GitHub never counts a prerelease as the latest release,
 # so the download links in the README and the add-on keep pointing at the stable helper.
 name: Dev build
 
@@ -54,20 +55,33 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           node scripts/build-helper.mjs --version "$version"
 
+      # The run number as a fourth part (2.14.0.24), so Firefox takes each dev build as an update
+      - name: Build the add-on
+        id: xpi
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          xpi="${VERSION%%-dev.*}.$GITHUB_RUN_NUMBER"
+          node scripts/build-xpi.mjs --version "$xpi"
+          echo "file=dist/vidgrab-$xpi.xpi" >> "$GITHUB_OUTPUT"
+
       - name: Publish the dev prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.build.outputs.version }}
+          XPI: ${{ steps.xpi.outputs.file }}
         run: |
           short="${GITHUB_SHA:0:7}"
           {
             echo "Built from [\`$short\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) on \`dev\`."
             echo
             echo "A test build of changes that haven't shipped yet. For normal use, get the helper from the [latest release]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest). Running this one installs over the installed helper the same way; run a stable one to go back."
+            echo
+            echo "The \`.xpi\` is the add-on, unsigned: it installs in Firefox Nightly or Developer Edition once \`xpinstall.signatures.required\` is \`false\` in \`about:config\`."
           } > "$RUNNER_TEMP/notes.md"
           # Keep one dev build: delete every earlier dev prerelease before publishing this one
           gh release list --limit 100 --json tagName,isPrerelease \
             -q '.[] | select(.isPrerelease and (.tagName | test("-dev\\.[0-9]+$") or . == "dev-build")) | .tagName' |
             while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
-          gh release create "v$VERSION" dist/VidGrab-Setup.exe --prerelease --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" dist/VidGrab-Setup.exe "$XPI" --prerelease --target "$GITHUB_SHA" \
             --title "VidGrab $VERSION (dev build)" --notes-file "$RUNNER_TEMP/notes.md"
