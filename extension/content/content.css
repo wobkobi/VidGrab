@@ -329,13 +329,13 @@ html[dark] .yt-dl-toast {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: 320px;
+  gap: 8px;
+  width: 296px;
   max-width: calc(100vw - 16px);
   overflow-y: auto;
   /* Scrolling past the end stays in the panel instead of scrolling the page under it */
   overscroll-behavior: contain;
-  padding: 16px;
+  padding: 12px;
   border-radius: 12px;
   background: var(--yt-dl-surface);
   box-shadow:
@@ -393,7 +393,7 @@ html[dark] .yt-dl-panel {
   flex: none;
   width: 32px;
   height: 32px;
-  margin: -6px -6px 0 0;
+  margin: -4px -4px 0 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
@@ -427,25 +427,21 @@ html[dark] .yt-dl-panel {
   background: var(--yt-dl-chip);
 }
 
-/* Video/Audio tabs and the Preset select share the panel's first row */
-.yt-dl-top-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+/* Preset and the tab's fields in two even columns. The video and audio sections are
+   display: contents so their fields become grid items; [hidden] still removes a whole section
+   through the !important rule above. Hints and errors take a full row. */
+.yt-dl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.yt-dl-top-row > .yt-dl-segmented {
-  flex: 1;
-  min-width: 0;
+.yt-dl-grid > .yt-dl-section {
+  display: contents;
 }
 
-.yt-dl-preset {
-  flex: none;
-  gap: 6px;
-}
-
-.yt-dl-preset .yt-dl-select-small {
-  max-width: 130px;
+.yt-dl-grid .yt-dl-hint {
+  grid-column: 1 / -1;
 }
 
 .yt-dl-seg {
@@ -496,16 +492,16 @@ html[dark] .yt-dl-panel {
 .yt-dl-select,
 .yt-dl-input {
   width: 100%;
-  height: 36px;
+  height: 32px;
   padding: 0 8px;
   border: 1px solid var(--yt-dl-line);
   border-radius: 8px;
   background: var(--yt-dl-field);
   color: var(--yt-dl-text);
   font: inherit;
+  font-size: 13px;
 }
 
-.yt-dl-select:disabled,
 .yt-dl-time {
   display: flex;
   gap: 4px;
@@ -516,11 +512,16 @@ html[dark] .yt-dl-panel {
   min-width: 0;
 }
 
+/* Matches the 32px inputs beside it rather than the 36px footer buttons */
 .yt-dl-btn-small {
   flex: none;
+  height: 32px;
   padding: 0 10px;
+  border-radius: 16px;
+  font-size: 13px;
 }
 
+.yt-dl-select:disabled,
 .yt-dl-input:disabled {
   opacity: 0.5;
 }
@@ -573,7 +574,7 @@ html[dark] .yt-dl-panel {
   color: var(--yt-dl-text-2);
 }
 
-/* Extras: the preset and metadata boxes behind one closed row. The summary keeps to one line,
+/* Extras: the metadata boxes behind one closed row. The summary keeps to one line,
    the muted part truncating, with a chevron on the right that turns over when open. */
 .yt-dl-extras > summary {
   display: flex;
@@ -635,23 +636,6 @@ html[dark] .yt-dl-panel {
   text-overflow: ellipsis;
 }
 
-/* Label and a small select on one row, for a choice that doesn't need a full-width field */
-.yt-dl-inline-field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.yt-dl-select-small {
-  width: auto;
-  max-width: 70%;
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 6px;
-  font-size: 13px;
-}
-
 .yt-dl-hint {
   margin: 0;
   color: var(--yt-dl-text-2);
@@ -672,7 +656,6 @@ html[dark] .yt-dl-panel {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
 }
 
 .yt-dl-btn {
