@@ -136,10 +136,14 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       hidden: true,
       text: "AV1 looks better at small sizes and converts slower. Some phones and older devices cannot play it.",
     });
+    // Both sections sit in the panel's two-column grid (display: contents), so their fields
+    // pair up after Preset: Preset | Quality, Codec | Container, Max size | Size
     ui.videoSection = el("div", { className: "yt-dl-section" }, [
       quality.field,
-      el("div", { className: "yt-dl-row" }, [codec.field, container.field]),
-      el("div", { className: "yt-dl-row" }, [maxSize.field, ui.sizeCustom]),
+      codec.field,
+      container.field,
+      maxSize.field,
+      ui.sizeCustom,
       ui.sizeError,
       ui.sizeHint,
       ui.av1Hint,
@@ -151,7 +155,8 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     ui.bitrate = bitrate.select;
     ui.bitrateHint = el("p", { className: "yt-dl-hint", hidden: true, text: "M4A keeps the original audio, so bitrate does not apply." });
     ui.audioSection = el("div", { className: "yt-dl-section", hidden: true }, [
-      el("div", { className: "yt-dl-row" }, [audioFormat.field, bitrate.field]),
+      audioFormat.field,
+      bitrate.field,
       ui.bitrateHint,
     ]);
 
@@ -205,10 +210,10 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     });
 
     // Picking a preset sets every choice in the panel; changing any of them by hand moves the
-    // select to the preset they now match (or Custom). It shares the tabs' row, never saved.
-    const presetId = `yt-dl-field-preset-${++idCounter}`;
-    ui.preset = el("select", { className: "yt-dl-select yt-dl-select-small", id: presetId, name: "preset" });
-    ui.presetField = el("div", { className: "yt-dl-inline-field yt-dl-preset" }, [el("label", { className: "yt-dl-label", for: presetId, text: "Preset" }), ui.preset]);
+    // select to the preset they now match (or Custom). Shared by both tabs, never saved.
+    const preset = selectField("Preset", "preset");
+    ui.preset = preset.select;
+    ui.presetField = preset.field;
     // The boxes sit in Extras, closed by default so the panel opens short; the summary line
     // says what will be embedded
     ui.extrasSummary = el("span", { className: "yt-dl-muted yt-dl-extras-summary" });
@@ -267,9 +272,8 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
       [
         el("div", { className: "yt-dl-panel-header" }, [ui.title, ui.loading, ui.closeBtn]),
         ui.status,
-        el("div", { className: "yt-dl-top-row" }, [toggle, ui.presetField]),
-        ui.videoSection,
-        ui.audioSection,
+        toggle,
+        el("div", { className: "yt-dl-grid" }, [ui.presetField, ui.videoSection, ui.audioSection]),
         ui.clipSection || null,
         ui.extras,
         ui.ffmpegHint,
@@ -949,6 +953,12 @@ ${detail}`);
       render();
     };
     ui.closeBtn.addEventListener("click", () => close({ restoreFocus: true }));
+    // Opening or closing Extras is the user resizing the panel, so above its button the
+    // height lock is dropped and the panel follows. Cleared on click, which runs before the
+    // details element toggles and the ResizeObserver re-places it.
+    ui.extrasToggle.addEventListener("click", () => {
+      state.minHeight = 0;
+    });
     ui.videoTab.addEventListener("click", () => setOption("kind", "video"));
     ui.audioTab.addEventListener("click", () => setOption("kind", "audio"));
     ui.quality.addEventListener("change", () => setOption("quality", ui.quality.value));
