@@ -88,7 +88,7 @@ Click the toolbar icon for:
 - Helper status, ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out.
 - Every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
 - Pause, resume, cancel and retry. A job whose file already exists (with Options > When a file already exists on Ask) waits with **Replace**, **Skip** and **Keep both**: Replace downloads it and swaps it in for the file shown, Skip keeps the old file and marks the job Already downloaded, Keep both saves the new one as `Title (2)`. Its details show the file that's already there. Finished jobs have **Open** and **Show in folder**, and the **×** beside a finished, failed or cancelled job removes just that one from the list (the file stays; a failed or cancelled job's leftover pieces are deleted).
-- A playlist card has **Pause all** while any of its videos are downloading or waiting, **Resume all** while any are paused, **Replace all**, **Skip all** and **Keep all** while any wait for a decision, **Cancel all**, **Retry failed** and **Show folder**.
+- A playlist card has **Pause all** while any of its videos are downloading or waiting, **Resume all** while any are paused, **Replace all**, **Skip all** and **Keep all** while any wait for a decision, **Cancel all**, **Retry failed** and **Show folder**. Videos YouTube won't serve (removed, blocked or private) are counted as **unavailable** rather than failed, and Retry failed leaves them out. Each still has its own **Retry**, for after turning on Use Firefox cookies or a VPN.
 - The arrow beside a job's format tag shows its details: the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, the file type and size. It also shows what a Max size download was converted to, the clip, and what was embedded. Subtitles, dubbed audio and chapters are listed only when the video had some; hover them for the languages or the chapter count. A finished download shows the file name it was **Saved as**, and a failed one yt-dlp's full **Error** when the row shows a shorter message. Both can be selected and copied.
 - **Clear finished** removes finished jobs from the list (the files stay; the leftover pieces of a failed or cancelled job are deleted). The list keeps the newest 500 finished jobs (Options > Finished downloads kept), and playlist jobs are grouped with a total.
 
@@ -96,7 +96,7 @@ The queue lives in memory only, so it is empty after the helper restarts.
 
 ## Notifications
 
-One per finished or failed single video, and one summary per playlist when its last item finishes. Clicking a notification shows the (first) downloaded file in its folder.
+One per finished or failed single video, and one summary per playlist when its last item finishes, with any failed and unavailable videos counted separately. Clicking a notification shows the (first) downloaded file in its folder.
 
 A download that starts waiting because its file already exists raises "A file needs a decision", once per playlist however many of its videos wait. Make the choice in the popup.
 

@@ -321,13 +321,20 @@ function notifyJob(job) {
 function notifyGroup(group) {
   if (!settings.notifications) return;
   const done = group.jobs.filter((job) => job.status === "complete").length;
-  const failed = group.jobs.filter((job) => job.status === "error").length;
-  const summary = `Downloaded ${done} of ${group.jobs.length}${failed ? `, ${failed} failed` : ""}.`;
+  const unavailable = group.jobs.filter(format.isUnavailable).length;
+  const failed = group.jobs.filter((job) => job.status === "error").length - unavailable;
+  const counts = [`Downloaded ${done} of ${group.jobs.length}`];
+  if (failed) counts.push(`${failed} failed`);
+  if (unavailable) counts.push(`${unavailable} unavailable`);
+  const summary = `${counts.join(", ")}.`;
+  let title = "Downloads complete";
+  if (failed) title = "Downloads finished with errors";
+  else if (unavailable === group.jobs.length) title = "Nothing could be downloaded";
   browser.notifications
     .create(GROUP_NOTIFICATION_PREFIX + group.id, {
       type: "basic",
       iconUrl: browser.runtime.getURL("icons/icon-96.png"),
-      title: failed ? "Downloads finished with errors" : "Downloads complete",
+      title,
       message: done ? `${group.title}\n${summary} Click to show in folder.` : `${group.title}\n${summary}`,
     })
     .catch((err) => console.warn("[yt-dl] Notification failed:", err));
