@@ -166,6 +166,25 @@ test("codecName names yt-dlp codec ids and passes unknown ones through", () => {
   assert.equal(format.codecName(null), "");
 });
 
+test("isUnavailable separates videos YouTube won't serve from real failures", () => {
+  const failed = (error, detail) => format.isUnavailable({status: "error", error, detail});
+  assert.equal(failed("Video unavailable", "ERROR: [youtube] abc: Video unavailable. This video is not available"), true);
+  assert.equal(failed("Video unavailable"), true);
+  assert.equal(failed("Private video: turn on Use Firefox cookies if your account has access", null), true);
+  // A rate limit is shortened to the same message, and only the detail shows it
+  assert.equal(
+    failed("Video unavailable", "ERROR: [youtube] abc: Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour."),
+    false,
+  );
+  assert.equal(failed("Video unavailable", "Video unavailable. YouTube is requiring a captcha challenge before playback"), false);
+  assert.equal(failed("Age-restricted: turn on Use Firefox cookies in the add-on's settings"), false);
+  assert.equal(failed("HTTP Error 403: Forbidden"), false);
+  assert.equal(failed(null), false);
+  assert.equal(format.isUnavailable({status: "cancelled", error: "Video unavailable"}), false);
+  assert.equal(format.isUnavailable({status: "complete"}), false);
+  assert.equal(format.isUnavailable(null), false);
+});
+
 test("bitrate and channels format stream details", () => {
   assert.equal(format.bitrate(129.6), "130 kbps");
   assert.equal(format.bitrate(12345), "12.3 Mbps");

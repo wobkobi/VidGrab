@@ -530,6 +530,10 @@ a.job-title[href]:hover {
   line-clamp: 3;
 }
 
+.job[data-unavailable] .job-meta {
+  color: var(--muted);
+}
+
 .actions {
   display: flex;
   gap: 4px;

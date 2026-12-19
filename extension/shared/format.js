@@ -264,7 +264,28 @@ YTDL.format = (function () {
     return {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}[n] || `${n} channels`;
   }
 
-  return {bytes, eta, percent, codecName, bitrate, channels, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, convertingLabel, convertingMeta, setupStatus, videoId};
+  // YouTube refusing requests for coming too often: the same texts as the helper's throttledRe
+  // (helper/internal/server/prefetch.go)
+  const THROTTLED = /not a bot|captcha|HTTP Error 429|too many requests|rate[- ]limit/i;
+
+  /**
+   * Whether a job failed because YouTube won't serve the video (removed, blocked or private)
+   * rather than because the download went wrong. Matches the helper's own wording, see
+   * JobErrorMessage in helper/internal/core/errors.go.
+   *
+   * YouTube also words a rate limit as "Video unavailable. This content isn't available, try
+   * again later", which the helper shortens to the same "Video unavailable". Only `detail` tells
+   * the two apart, and a rate limit stays a failure because retrying it later works.
+   * @param {object} job - Job from the backend.
+   * @returns {boolean} True for a failed job whose video is unavailable.
+   */
+  function isUnavailable(job) {
+    if (!job || job.status !== "error") return false;
+    if (!/^(video unavailable|private video)/i.test(job.error || "")) return false;
+    return !THROTTLED.test(`${job.error}\n${job.detail || ""}`);
+  }
+
+  return {bytes, eta, percent, codecName, bitrate, channels, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, isUnavailable, convertingLabel, convertingMeta, setupStatus, videoId};
 })();
 
 if (typeof module !== "undefined") module.exports = YTDL.format;
