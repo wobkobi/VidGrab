@@ -566,6 +566,7 @@ function updateRow(row, job) {
   if (row.expanded) renderDetails(row, job);
   row.tag.textContent = formatTag(job.options);
   row.el.dataset.status = job.status;
+  row.el.toggleAttribute("data-unavailable", format.isUnavailable(job));
   row.el.toggleAttribute("data-skipped", job.status === "complete" && job.skipped === true);
   const pct = job.status === "complete" ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));
   row.fill.style.width = `${pct}%`;
@@ -667,6 +668,16 @@ function pausable(job) {
 }
 
 /**
+ * Whether a group's retry button restarts a job. An unavailable video is left out, as it would
+ * only fail again; its own row keeps a Retry for after turning on cookies or a VPN.
+ * @param {object} job - Job from the backend.
+ * @returns {boolean} True for a cancelled job, or one that failed for any other reason.
+ */
+function retryable(job) {
+  return job.status === "cancelled" || (job.status === "error" && !format.isUnavailable(job));
+}
+
+/**
  * Run one action on several jobs of a group, for Pause all, Resume all, Cancel all, Retry
  * failed and the decisions for every waiting item (Replace all, Skip all, Keep all).
  * @param {Array<object>} jobs - Jobs to act on.
@@ -702,10 +713,9 @@ async function runGroupAction(jobs, action, button) {
 function updateGroup(block, entry) {
   const jobs = entry.jobs;
   const done = jobs.filter((job) => job.status === "complete");
-  const errored = jobs.filter((job) => job.status === "error").length;
+  const unavailable = jobs.filter(format.isUnavailable).length;
+  const errored = jobs.filter((job) => job.status === "error").length - unavailable;
   const cancelled = jobs.filter((job) => job.status === "cancelled").length;
-  // Both kinds of stopped item are what Retry restarts
-  const failed = jobs.filter((job) => job.status === "error" || job.status === "cancelled");
   const active = jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status));
   const waiting = jobs.filter((job) => job.status === "waiting");
   const running = jobs.some((job) => job.status === "downloading" || job.status === "processing");
@@ -717,27 +727,30 @@ function updateGroup(block, entry) {
   if (tags.size === 1) parts.push([...tags][0]);
   parts.push(`${done.length} of ${jobs.length} done`);
   if (errored) parts.push(`${errored} failed`);
+  if (unavailable) parts.push(`${unavailable} unavailable`);
   if (cancelled) parts.push(`${cancelled} cancelled`);
   if (waiting.length) parts.push(`${waiting.length} already exist${waiting.length === 1 ? "s" : ""}`);
   block.sub.textContent = parts.join(" · ");
   block.el.classList.toggle("same-tag", tags.size === 1);
 
-  // Done items count as full and failed or cancelled ones as empty, so a finished card with
-  // failures shows how much of the list actually arrived (2 of 3 > two-thirds)
+  // Done items count as full and failed, unavailable or cancelled ones as empty, so a finished
+  // card missing some shows how much of the list actually arrived (2 of 3 > two-thirds)
   const total = jobs.reduce((sum, job) => {
     if (job.status === "complete") return sum + 100;
     if (FINISHED.has(job.status)) return sum;
     return sum + Math.min(100, Math.max(0, Number(job.percent) || 0));
   }, 0);
   block.fill.style.width = `${total / jobs.length}%`;
+  // Unavailable videos alone don't make a card red: everything that could be saved was. With
+  // nothing saved at all it takes the grey of a cancelled card, as green would read as success.
   let state = "active";
-  if (!active.length) state = errored ? "error" : cancelled ? "cancelled" : "complete";
+  if (!active.length) state = errored ? "error" : cancelled || !done.length ? "cancelled" : "complete";
   else if (!running && waiting.length) state = "waiting";
   else if (!running && active.every((job) => job.status === "paused" || job.status === "queued") && active.some((job) => job.status === "paused")) state = "paused";
   block.el.dataset.status = state;
 
   // Start finished groups folded so an old playlist doesn't fill the popup, but keep ones
-  // with a failure open so the error shows
+  // with a real failure open so the error shows
   if (block.collapsed === null) setCollapsed(block, !active.length && !errored);
 
   // Buttons are rebuilt only when the set changes, so one under the cursor survives the refresh;
@@ -748,7 +761,7 @@ function updateGroup(block, entry) {
   if (jobs.some(pausable)) labels.push("pause");
   if (jobs.some((job) => job.status === "paused")) labels.push("resume");
   if (active.length) labels.push("cancel");
-  else if (failed.length) labels.push("retry");
+  else if (jobs.some(retryable)) labels.push("retry");
   if (done.length) labels.push("reveal");
   // Retry's label names what it restarts, so the key covers that too
   const retryLabel = !errored ? "Retry cancelled" : cancelled ? "Retry all" : "Retry failed";
@@ -763,7 +776,7 @@ function updateGroup(block, entry) {
  * @param {object} block - Group block from {@link getBlock}.
  * @param {"pause"|"resume"|"cancel"|"retry"|"reveal"|"replace"|"skip"|"keep"} action - Pause
  *   every downloading or queued item, resume every paused one, cancel every active one, retry
- *   every failed or cancelled one, show the group's folder (through its first finished file), or
+ *   every {@link retryable} one, show the group's folder (through its first finished file), or
  *   make one decision for every item waiting because its file exists.
  * @param {string} retryLabel - Label for the retry button: Retry failed, Retry cancelled or Retry all.
  * @returns {HTMLButtonElement} The button.
@@ -796,7 +809,7 @@ function groupButton(block, action, retryLabel) {
     } else if (action === "cancel") {
       runGroupAction(jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status)), "cancel", button);
     } else {
-      runGroupAction(jobs.filter((job) => job.status === "error" || job.status === "cancelled"), "retry", button);
+      runGroupAction(jobs.filter(retryable), "retry", button);
     }
   });
   return button;

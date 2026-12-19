@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.14.2] - 2026-12-19
+
+### Changed
+
+- **Popup:** A playlist card counts videos YouTube won't serve (removed, blocked or private) as
+  unavailable instead of failed. They no longer turn the card red, and Retry failed leaves them
+  out; each still has its own Retry.
+- **Notifications:** A playlist's summary counts unavailable videos separately, and only says it
+  finished with errors when a download really failed.
+
 ## [2.14.1] - 2026-12-05
 
 ### Fixed
