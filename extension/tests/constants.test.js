@@ -321,19 +321,18 @@ test("mergeSettings moves old Movie and Music defaults to the new ones", () => {
   assert.equal(music.audio_bitrate, "source");
   assert.equal(music.embed_chapters, false);
   assert.equal(constants.presetMatch(music), "music");
-  assert.equal(constants.mergeSettings({version: 3, defaults: {...oldMusic, audio_bitrate: "192"}}).defaults.audio_bitrate, "192");
+  assert.equal(constants.mergeSettings({version: 3, defaults: {...oldMusic, audio_bitrate: "128"}}).defaults.audio_bitrate, "128");
   // Old Phone is left as it was and shows as Custom
   const oldPhone = {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0, ...none, embed_tags: true, embed_thumbnail: true};
   assert.equal(constants.presetMatch(constants.mergeSettings({version: 3, defaults: oldPhone}).defaults), constants.PRESET_CUSTOM);
 });
 
-test("menus offer only the common MP3 bitrates and older finer ones move up", () => {
-  assert.deepEqual(constants.AUDIO_BITRATES.map((b) => b.value), ["source", "320", "192", "128"]);
+test("menus offer only the MP3 bitrates YouTube can reach and higher saved ones match the source", () => {
+  assert.deepEqual(constants.AUDIO_BITRATES.map((b) => b.value), ["source", "128", "96"]);
   const stored = (audio_bitrate) => constants.mergeSettings({version: 4, defaults: {kind: "audio", audio_format: "mp3", audio_bitrate}}).defaults.audio_bitrate;
-  assert.equal(stored("256"), "320");
-  assert.equal(stored("160"), "192");
-  assert.equal(stored("96"), "128");
-  assert.equal(stored("192"), "192");
+  for (const above of ["320", "256", "192", "160"]) assert.equal(stored(above), "source");
+  assert.equal(stored("128"), "128");
+  assert.equal(stored("96"), "96");
   assert.equal(stored("64"), "source");
 });
 
@@ -358,7 +357,7 @@ test("bitrateCap is the smallest step the source fits under", () => {
   assert.equal(constants.bitrateCap(48), 96);
   for (const unknown of [undefined, null, 0, -5, "x"]) assert.equal(constants.bitrateCap(unknown), 0);
   assert.equal(constants.DEFAULT_SETTINGS.defaults.audio_bitrate, constants.BITRATE_SOURCE);
-  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "192"}}).defaults.audio_bitrate, "192");
+  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "96"}}).defaults.audio_bitrate, "96");
   assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "999"}}).defaults.audio_bitrate, "source");
 });
 

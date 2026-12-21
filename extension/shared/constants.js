@@ -93,18 +93,19 @@ YTDL.constants = (function () {
     {value: "m4a", label: "M4A"},
   ];
 
-  // MP3 bitrates. YouTube's sound is mostly 130-160 kbps Opus or AAC, and an MP3 above the source
-  // is bigger without sounding better, so the helper lowers any choice to the smallest of
-  // BITRATE_STEPS at or above the source (see bitrateCap). "source" asks for that step outright.
-  // Menus offer only the common rates; the finer steps keep "Match source" close to the source
-  // and are still accepted from older settings and add-ons.
+  // MP3 bitrates. YouTube's original track is a 129.5 kbps AAC plus a 105-150 kbps Opus, even on
+  // big channels, and an MP3 above the source is bigger without sounding better, so the helper
+  // lowers any choice to the step the source fits under (see bitrateCap). "source" asks for that
+  // step outright and also picks up YouTube Music Premium's 256 kbps track. Menus offer only
+  // "source", 128 for a set size and 96 for talk; 320, 192 could never be reached on YouTube. The
+  // other steps keep "Match source" close to the source and are still accepted from older
+  // settings and add-ons.
   const BITRATE_SOURCE = "source";
   const BITRATE_STEPS = [320, 256, 192, 160, 128, 96];
   const AUDIO_BITRATES = [
     {value: BITRATE_SOURCE, label: "Match source"},
-    {value: "320", label: "320 kbps"},
-    {value: "192", label: "192 kbps"},
     {value: "128", label: "128 kbps"},
+    {value: "96", label: "96 kbps"},
   ];
 
   // How far over a step a source may be and still count as that step: YouTube's 128 kbps AAC
@@ -126,8 +127,8 @@ YTDL.constants = (function () {
   }
 
   /**
-   * A stored MP3 bitrate as one the menus offer: a finer step (256, 160, 96) becomes the common
-   * rate above it, like an odd height becomes the step above.
+   * A stored MP3 bitrate as one the menus offer: anything above 128 becomes "source", the rate
+   * the helper already lowered it to on YouTube.
    * @param {unknown} value - Stored audio_bitrate.
    * @param {string} fallback - Default when the value is not a known bitrate.
    * @returns {string} A value from {@link AUDIO_BITRATES}.
@@ -136,8 +137,7 @@ YTDL.constants = (function () {
     if (AUDIO_BITRATES.some((b) => b.value === value)) return value;
     const n = Number(value);
     if (!BITRATE_STEPS.includes(n)) return fallback;
-    const offered = AUDIO_BITRATES.filter((b) => b.value !== BITRATE_SOURCE).map((b) => Number(b.value));
-    return String(Math.min(...offered.filter((step) => step >= n)));
+    return BITRATE_SOURCE;
   }
 
   // Max size presets, a ladder of common upload limits: 10 MB free GitHub and many forums, 20 MB
