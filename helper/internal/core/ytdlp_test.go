@@ -1385,3 +1385,14 @@ func TestPlaylistCount(t *testing.T) {
 		}
 	}
 }
+
+func TestCommonFlagsPassJSRuntime(t *testing.T) {
+	if flags := CommonFlags(false, Tools{YtDlp: "yt-dlp"}); slices.Contains(flags, "--js-runtimes") {
+		t.Fatalf("flags %v; want no runtime when none is set", flags)
+	}
+	flags := CommonFlags(true, Tools{YtDlp: "yt-dlp", JSRuntime: `deno:C:\VidGrab\data\tools\deno.exe`})
+	i := slices.Index(flags, "--js-runtimes")
+	if i < 0 || i+1 >= len(flags) || flags[i+1] != `deno:C:\VidGrab\data\tools\deno.exe` {
+		t.Fatalf("flags %v; want --js-runtimes with the Deno path", flags)
+	}
+}

@@ -1,5 +1,5 @@
-// yt-dlp and ffmpeg downloader: fetches both on first run, verifies their SHA-256 sums and
-// reports progress for /health.
+// yt-dlp, ffmpeg and Deno downloader: fetches them on first run, verifies their SHA-256 sums
+// and reports progress for /health.
 
 package system
 
@@ -43,6 +43,7 @@ const (
 	userAgent      = "VidGrab-helper"
 	ytdlpRepo      = "yt-dlp/yt-dlp"
 	ffmpegRepo     = "yt-dlp/FFmpeg-Builds"
+	denoRepo       = "denoland/deno"
 	ytdlpSumsName  = "SHA2-256SUMS"
 	ffmpegSumsName = "checksums.sha256"
 
@@ -63,11 +64,16 @@ type ToolsStatus struct {
 	Detail  string  `json:"detail,omitempty"`
 }
 
-// Tools makes sure yt-dlp and ffmpeg exist under Dir, downloading them when missing.
+// Tools makes sure yt-dlp, ffmpeg and Deno exist under Dir, downloading them when missing.
+//
+// Deno is the JavaScript runtime yt-dlp needs to solve YouTube's challenges: without one,
+// YouTube serves a signed-in request (Use Firefox cookies) only images. It is fetched last
+// and is not needed to start downloading, so an install that already has yt-dlp and ffmpeg
+// keeps working while Deno arrives.
 //
 // The exported fields are read when a download starts; set them before calling Start.
 type Tools struct {
-	// Dir holds yt-dlp and the ffmpeg/ subfolder, normally DataDir()/tools.
+	// Dir holds yt-dlp, Deno and the ffmpeg/ subfolder, normally DataDir()/tools.
 	Dir string
 	// GitHubAPI is the GitHub REST API base URL.
 	GitHubAPI string
@@ -82,13 +88,16 @@ type Tools struct {
 
 	opMu sync.Mutex // serialises downloads: first-run setup against Update
 
-	mu        sync.Mutex
-	status    ToolsStatus
-	ready     bool
-	running   bool
+	mu      sync.Mutex
+	status  ToolsStatus
+	ready   bool
+	running bool
+	// coreReady is set once yt-dlp and ffmpeg are in place, while Deno may still be downloading
+	// or have failed: Paths and FfmpegReady then serve them as if setup had finished
+	coreReady bool
 	ffmpegDir string
 	version   versionCache
-	// ytdlpOnly is set when setup failed after yt-dlp was in place (the ffmpeg step failed):
+	// ytdlpOnly is set when setup failed with yt-dlp in place but not ffmpeg:
 	// Paths then serves yt-dlp alone, so downloads that need no ffmpeg still work while the
 	// status stays "error" and Start can retry the rest
 	ytdlpOnly bool
@@ -147,27 +156,41 @@ func (t *Tools) Status() ToolsStatus {
 }
 
 // Paths returns the yt-dlp binary and the folder holding ffmpeg and ffprobe ("" when they
-// come from PATH). ok is false until setup has finished, or until a failed setup left yt-dlp
-// in place without ffmpeg; FfmpegReady tells those two apart.
+// come from PATH). ok is false until yt-dlp and ffmpeg are in place, or until a failed setup
+// left yt-dlp in place without ffmpeg; FfmpegReady tells those two apart.
 func (t *Tools) Paths() (ytdlp string, ffmpegDir string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.ready && !t.ytdlpOnly {
+	if !t.ready && !t.coreReady && !t.ytdlpOnly {
 		return "", "", false
 	}
 	return t.YtdlpPath(), t.ffmpegDir, true
 }
 
-// FfmpegReady reports whether setup finished with ffmpeg in place.
+// FfmpegReady reports whether ffmpeg is in place.
 func (t *Tools) FfmpegReady() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.ready
+	return t.ready || t.coreReady
+}
+
+// JSRuntime returns the --js-runtimes value for the downloaded Deno ("deno:<path>"), or ""
+// while it is missing.
+func (t *Tools) JSRuntime() string {
+	if !fileExists(t.DenoPath()) {
+		return ""
+	}
+	return "deno:" + t.DenoPath()
 }
 
 // YtdlpPath returns where the yt-dlp binary lives (whether or not it exists yet).
 func (t *Tools) YtdlpPath() string {
 	return filepath.Join(t.Dir, "yt-dlp.exe")
+}
+
+// DenoPath returns where the Deno binary lives (whether or not it exists yet).
+func (t *Tools) DenoPath() string {
+	return filepath.Join(t.Dir, "deno.exe")
 }
 
 func (t *Tools) localFFmpegDir() string {
@@ -178,12 +201,23 @@ func (t *Tools) localFFmpegDir() string {
 type setupPlan struct {
 	ytdlp     bool
 	ffmpeg    bool
+	deno      bool
 	ffmpegDir string
 }
+
+// core reports whether yt-dlp and ffmpeg are both in place.
+func (p setupPlan) core() bool { return !p.ytdlp && !p.ffmpeg }
+
+// done reports whether nothing is left to download.
+func (p setupPlan) done() bool { return p.core() && !p.deno }
 
 func (t *Tools) plan() setupPlan {
 	var p setupPlan
 	p.ytdlp = !fileExists(t.YtdlpPath())
+	// An architecture without a Deno build (32-bit) goes without, as before
+	if _, err := denoAssetName(t.GOARCH); err == nil {
+		p.deno = !fileExists(t.DenoPath())
+	}
 	if !t.IgnorePathFFmpeg && ffmpegOnPath(t.LookPath) {
 		return p
 	}
@@ -209,10 +243,13 @@ func (t *Tools) Start() {
 		return
 	}
 	p := t.plan()
-	if !p.ytdlp && !p.ffmpeg {
+	if p.done() {
 		t.markReady(p.ffmpegDir)
 		t.mu.Unlock()
 		return
+	}
+	if p.core() {
+		t.markCore(p.ffmpegDir)
 	}
 	t.running = true
 	t.status = ToolsStatus{State: ToolsInstalling, Step: "Preparing"}
@@ -237,9 +274,16 @@ func (t *Tools) Ensure(ctx context.Context) error {
 // markReady records a finished setup; the caller holds t.mu.
 func (t *Tools) markReady(ffmpegDir string) {
 	t.ready = true
+	t.markCore(ffmpegDir)
+	t.status = ToolsStatus{State: ToolsReady, Step: "", Percent: 100}
+}
+
+// markCore records yt-dlp and ffmpeg in place, so downloads can start while Deno is still
+// to come; the caller holds t.mu.
+func (t *Tools) markCore(ffmpegDir string) {
+	t.coreReady = true
 	t.ytdlpOnly = false
 	t.ffmpegDir = ffmpegDir
-	t.status = ToolsStatus{State: ToolsReady, Step: "", Percent: 100}
 }
 
 // ensure plans under opMu, so a setup that waited for another one only downloads what is
@@ -257,41 +301,72 @@ func (t *Tools) ensure(ctx context.Context) error {
 		t.status.State = ToolsError
 		t.status.Error = core.SetupErrorMessage(err.Error())
 		t.status.Detail = err.Error()
-		// yt-dlp is only downloaded when missing, so one there now means the ffmpeg step failed
-		t.ytdlpOnly = fileExists(t.YtdlpPath())
+		// Serve whatever got in before the failure: yt-dlp and ffmpeg when the Deno step failed,
+		// yt-dlp alone when the ffmpeg step did
+		if after := t.plan(); after.core() {
+			t.markCore(after.ffmpegDir)
+		} else {
+			t.ytdlpOnly = !after.ytdlp
+		}
 		return err
 	}
 	t.markReady(p.ffmpegDir)
 	return nil
 }
 
-// runPlan downloads what p lists. Progress is one 0-100 bar over both steps: yt-dlp is
-// about a tenth of ffmpeg's size, so it takes the first 15% when both are needed.
+// Rough download sizes in MB, which split the progress bar between the steps
+const (
+	ytdlpWeight  = 18
+	ffmpegWeight = 110
+	denoWeight   = 45
+)
+
+// runPlan downloads what p lists, yt-dlp and ffmpeg before Deno. Progress is one 0-100 bar
+// over the steps, each taking a slice the size of its download.
 func (t *Tools) runPlan(ctx context.Context, p setupPlan) error {
-	ytdlpShare := 0.0
-	if p.ytdlp {
-		ytdlpShare = 1
-		if p.ffmpeg {
-			ytdlpShare = 0.15
+	total := 0.0
+	for _, step := range []struct {
+		needed bool
+		weight float64
+	}{{p.ytdlp, ytdlpWeight}, {p.ffmpeg, ffmpegWeight}, {p.deno, denoWeight}} {
+		if step.needed {
+			total += step.weight
 		}
 	}
+	base := 0.0
+	share := func(weight float64) (float64, float64) {
+		start := base
+		base += weight / total
+		return start, weight / total
+	}
 	if p.ytdlp {
-		t.setStep("Downloading yt-dlp", 0)
+		start, size := share(ytdlpWeight)
+		t.setStep("Downloading yt-dlp", start*100)
 		rel, err := t.fetchRelease(ctx, ytdlpRepo)
 		if err != nil {
 			return err
 		}
-		if err := t.installYtdlp(ctx, rel, t.progress(0, ytdlpShare)); err != nil {
+		if err := t.installYtdlp(ctx, rel, t.progress(start, size)); err != nil {
 			return err
 		}
 	}
 	if p.ffmpeg {
-		t.setStep("Downloading ffmpeg", ytdlpShare*100)
-		if err := t.installFFmpeg(ctx, t.progress(ytdlpShare, 1-ytdlpShare)); err != nil {
+		start, size := share(ffmpegWeight)
+		t.setStep("Downloading ffmpeg", start*100)
+		if err := t.installFFmpeg(ctx, t.progress(start, size)); err != nil {
 			return err
 		}
 	}
-	return nil
+	if !p.deno {
+		return nil
+	}
+	// Downloads can start now; Deno only adds the challenge solving
+	t.mu.Lock()
+	t.markCore(p.ffmpegDir)
+	t.mu.Unlock()
+	start, size := share(denoWeight)
+	t.setStep("Downloading Deno", start*100)
+	return t.installDeno(ctx, t.progress(start, size))
 }
 
 func (t *Tools) setStep(step string, percent float64) {
@@ -423,6 +498,17 @@ func ffmpegAssetName(goarch string) (string, error) {
 	return "", fmt.Errorf("no ffmpeg build for windows/%s", goarch)
 }
 
+// denoAssetName returns the Windows Deno release asset for goarch. There is no 32-bit build.
+func denoAssetName(goarch string) (string, error) {
+	switch goarch {
+	case "amd64":
+		return "deno-x86_64-pc-windows-msvc.zip", nil
+	case "arm64":
+		return "deno-aarch64-pc-windows-msvc.zip", nil
+	}
+	return "", fmt.Errorf("no Deno build for windows/%s", goarch)
+}
+
 func (t *Tools) installYtdlp(ctx context.Context, rel *release, progress func(int64, int64)) error {
 	name, err := ytdlpAssetName(t.GOARCH)
 	if err != nil {
@@ -499,6 +585,81 @@ func (t *Tools) installFFmpeg(ctx context.Context, progress func(int64, int64)) 
 	defer os.Remove(tmp)
 	t.setStep("Unpacking ffmpeg", t.Status().Percent)
 	return extractTools(tmp, dest, []string{"ffmpeg.exe", "ffprobe.exe"})
+}
+
+// installDeno downloads the latest Deno release and unpacks deno.exe into Dir. Each Deno
+// asset has its own checksum file, "<asset>.sha256sum", in PowerShell's Get-FileHash layout
+// rather than sha256sum's, so it is read with parseSingleChecksum.
+func (t *Tools) installDeno(ctx context.Context, progress func(int64, int64)) error {
+	name, err := denoAssetName(t.GOARCH)
+	if err != nil {
+		return err
+	}
+	rel, err := t.fetchRelease(ctx, denoRepo)
+	if err != nil {
+		return err
+	}
+	var file, sums *releaseAsset
+	for i := range rel.Assets {
+		switch rel.Assets[i].Name {
+		case name:
+			file = &rel.Assets[i]
+		case name + ".sha256sum":
+			sums = &rel.Assets[i]
+		}
+	}
+	if file == nil || sums == nil {
+		return fmt.Errorf("the Deno release %s has no %s or its checksum", rel.TagName, name)
+	}
+	want, err := t.fetchSingleChecksum(ctx, sums.URL)
+	if err != nil {
+		return err
+	}
+	tmp, err := t.download(ctx, file.URL, file.Size, want, progress)
+	if err != nil {
+		return fmt.Errorf("downloading Deno failed: %w", err)
+	}
+	defer os.Remove(tmp)
+	t.setStep("Unpacking Deno", t.Status().Percent)
+	return extractTools(tmp, t.Dir, []string{"deno.exe"})
+}
+
+// fetchSingleChecksum downloads a checksum file for one asset and returns its digest.
+func (t *Tools) fetchSingleChecksum(ctx context.Context, url string) (string, error) {
+	req, err := t.newRequest(ctx, url)
+	if err != nil {
+		return "", err
+	}
+	resp, err := t.client().Do(req)
+	if err != nil {
+		return "", fmt.Errorf("could not fetch checksums: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksum file answered HTTP %d", resp.StatusCode)
+	}
+	return parseSingleChecksum(io.LimitReader(resp.Body, maxSmallBytes))
+}
+
+// parseSingleChecksum returns the one SHA-256 digest in a checksum file, lower-cased: the
+// first whitespace-separated word that is 64 hex digits. That reads Get-FileHash's
+// "Hash      : EFDE..." line as well as a sha256sum line.
+func parseSingleChecksum(r io.Reader) (string, error) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		for _, word := range strings.Fields(scanner.Text()) {
+			if len(word) != sha256.Size*2 {
+				continue
+			}
+			if _, err := hex.DecodeString(word); err == nil {
+				return strings.ToLower(word), nil
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("the checksum file has no SHA-256 digest")
 }
 
 func (t *Tools) client() *http.Client {
@@ -778,7 +939,8 @@ func replaceFile(tmp, target string) error {
 }
 
 // sweepLeftovers deletes what an interrupted download, extraction or replacement left in
-// Dir and its ffmpeg folder: ".download-*.tmp", ".extract-*.tmp" and "*.old". The caller
+// Dir and its ffmpeg folder: ".download-*.tmp", ".extract-*.tmp" and "*.old" (Deno unpacks
+// into Dir itself, so its leftovers are covered too). The caller
 // holds opMu, so no download of this Tools is in flight. Errors are ignored: an ".old"
 // executable that is still running is retried on the next start.
 func (t *Tools) sweepLeftovers() {

@@ -83,5 +83,5 @@ jobs:
           gh release list --limit 100 --json tagName,isPrerelease \
             -q '.[] | select(.isPrerelease and (.tagName | test("-dev\\.[0-9]+$") or . == "dev-build")) | .tagName' |
             while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
-          gh release create "v$VERSION" dist/VidGrab-Setup.exe "$XPI" --prerelease --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" "dist/VidGrab-$VERSION-setup-x64.exe" "$XPI" --prerelease --target "$GITHUB_SHA" \
             --title "VidGrab $VERSION (dev build)" --notes-file "$RUNNER_TEMP/notes.md"
