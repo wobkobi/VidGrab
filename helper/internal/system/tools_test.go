@@ -22,13 +22,14 @@ import (
 	"vidgrab/internal/core"
 )
 
-// fakeGitHub serves the yt-dlp and FFmpeg-Builds release APIs and their assets.
+// fakeGitHub serves the yt-dlp, FFmpeg-Builds and Deno release APIs and their assets.
 type fakeGitHub struct {
 	srv       *httptest.Server
 	mu        sync.Mutex
 	ytdlpTag  string
 	ytdlp     map[string][]byte // asset name > content
 	ffmpeg    map[string][]byte
+	deno      map[string][]byte
 	badSums   map[string]bool // asset names whose listed checksum is wrong
 	downloads map[string]int  // request path > count
 }
@@ -44,12 +45,43 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		ytdlpTag:  "2026.10.26",
 		ytdlp:     map[string][]byte{},
 		ffmpeg:    map[string][]byte{},
+		deno:      map[string][]byte{},
 		badSums:   map[string]bool{},
 		downloads: map[string]int{},
+	}
+	// Every setup ends with Deno, so both architectures' builds are there by default
+	for _, name := range []string{"deno-x86_64-pc-windows-msvc.zip", "deno-aarch64-pc-windows-msvc.zip"} {
+		f.deno[name] = makeZip(t, []archiveEntry{{name: "deno.exe", body: "deno " + name}})
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// denoRelease lists each Deno asset with its own "<asset>.sha256sum", as the real release does.
+func (f *fakeGitHub) denoRelease() []byte {
+	type asset struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+		Size int    `json:"size"`
+	}
+	var assets []asset
+	for name, data := range f.deno {
+		assets = append(assets,
+			asset{Name: name, URL: f.srv.URL + "/dn/" + name, Size: len(data)},
+			asset{Name: name + ".sha256sum", URL: f.srv.URL + "/dn/" + name + ".sha256sum", Size: 1})
+	}
+	body, _ := json.Marshal(map[string]any{"tag_name": "v2.9.9", "assets": assets})
+	return body
+}
+
+// denoSum writes a checksum in Get-FileHash's layout, as Deno publishes it.
+func (f *fakeGitHub) denoSum(name string) []byte {
+	digest := strings.ToUpper(sha(f.deno[name]))
+	if f.badSums[name] {
+		digest = strings.Repeat("0", 64)
+	}
+	return []byte("\r\nAlgorithm : SHA256\r\nHash      : " + digest + "\r\nPath      : C:\\a\\" + name + "\r\n")
 }
 
 func (f *fakeGitHub) sums(files map[string][]byte) []byte {
@@ -95,6 +127,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/repos/yt-dlp/yt-dlp/releases/latest":
 		_, _ = w.Write(f.release(f.ytdlpTag, "/yt/", f.ytdlp, "SHA2-256SUMS"))
+	case path == "/repos/denoland/deno/releases/latest":
+		_, _ = w.Write(f.denoRelease())
+	case strings.HasPrefix(path, "/dn/") && strings.HasSuffix(path, ".sha256sum"):
+		_, _ = w.Write(f.denoSum(strings.TrimSuffix(strings.TrimPrefix(path, "/dn/"), ".sha256sum")))
+	case strings.HasPrefix(path, "/dn/"):
+		_, _ = w.Write(f.deno[strings.TrimPrefix(path, "/dn/")])
 	case path == "/repos/yt-dlp/FFmpeg-Builds/releases/latest":
 		_, _ = w.Write(f.release("latest", "/ff/", f.ffmpeg, "checksums.sha256"))
 	case path == "/yt/SHA2-256SUMS":
@@ -296,8 +334,12 @@ func TestForcedFFmpegDownloadFromZip(t *testing.T) {
 		t.Fatalf("temp files left: %v", left)
 	}
 	topEntries, _ := os.ReadDir(tools.Dir)
-	if len(topEntries) != 2 {
-		t.Fatalf("tools dir should hold yt-dlp.exe and ffmpeg/ only, got %d entries", len(topEntries))
+	var top []string
+	for _, e := range topEntries {
+		top = append(top, e.Name())
+	}
+	if strings.Join(top, ",") != "deno.exe,ffmpeg,yt-dlp.exe" {
+		t.Fatalf("tools dir should hold deno.exe, ffmpeg/ and yt-dlp.exe only, got %v", top)
 	}
 }
 
@@ -597,5 +639,127 @@ func TestVersionRunsWithPrivateTemp(t *testing.T) {
 	}
 	if version != temp {
 		t.Fatalf("yt-dlp saw TEMP %q, want %q", version, temp)
+	}
+}
+
+func TestSetupInstallsDenoForYtdlp(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.ytdlp["yt-dlp.exe"] = []byte("yt-dlp")
+	tools := f.tools(t, "amd64")
+	tools.LookPath = onPath
+	if got := tools.JSRuntime(); got != "" {
+		t.Fatalf("JSRuntime() = %q before setup; want none", got)
+	}
+	if err := tools.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, tools.DenoPath()) != "deno deno-x86_64-pc-windows-msvc.zip" {
+		t.Fatal("wrong deno.exe installed")
+	}
+	if got, want := tools.JSRuntime(), "deno:"+tools.DenoPath(); got != want {
+		t.Fatalf("JSRuntime() = %q, want %q", got, want)
+	}
+	if left := leftovers(t, tools.Dir); len(left) != 0 {
+		t.Fatalf("temp files left: %v", left)
+	}
+}
+
+func TestDenoFailureKeepsYtdlpAndFFmpeg(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.ytdlp["yt-dlp.exe"] = []byte("yt-dlp")
+	f.badSums["deno-x86_64-pc-windows-msvc.zip"] = true
+	tools := f.tools(t, "amd64")
+	tools.LookPath = onPath
+
+	if err := tools.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("want a checksum mismatch, got %v", err)
+	}
+	if fileExists(tools.DenoPath()) || tools.JSRuntime() != "" {
+		t.Fatal("a Deno archive with the wrong checksum must not be unpacked")
+	}
+	// yt-dlp and ffmpeg got in first, so downloads still run, without the challenge solving
+	if _, _, ok := tools.Paths(); !ok || !tools.FfmpegReady() {
+		t.Fatalf("Paths ok %v, FfmpegReady %v; want yt-dlp and ffmpeg served", ok, tools.FfmpegReady())
+	}
+	if status := tools.Status(); status.State != ToolsError || status.Error != "The download was corrupted; try again" {
+		t.Fatalf("status %+v; want the error kept for the retry", status)
+	}
+
+	f.mu.Lock()
+	delete(f.badSums, "deno-x86_64-pc-windows-msvc.zip")
+	f.mu.Unlock()
+	tools.Start()
+	if !waitFor(10*time.Second, func() bool { return tools.Status().State == ToolsReady }) {
+		t.Fatalf("retry never finished: %+v", tools.Status())
+	}
+	if tools.JSRuntime() == "" || f.count("/yt/yt-dlp.exe") != 1 {
+		t.Fatalf("JSRuntime %q, yt-dlp downloaded %d times; want only Deno fetched again", tools.JSRuntime(), f.count("/yt/yt-dlp.exe"))
+	}
+}
+
+// An install from before Deno has yt-dlp and ffmpeg: they serve downloads at once while Deno
+// downloads in the background.
+func TestExistingInstallGetsDenoWithoutWaiting(t *testing.T) {
+	f := newFakeGitHub(t)
+	tools := f.tools(t, "amd64")
+	tools.LookPath = onPath
+	copyTestBinary(t, tools.YtdlpPath())
+	release := make(chan struct{})
+	inner := f.srv.Config.Handler
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/denoland/") {
+			<-release
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	tools.Start()
+	if _, _, ok := tools.Paths(); !ok || !tools.FfmpegReady() {
+		t.Fatal("yt-dlp and ffmpeg must serve downloads while Deno is still to come")
+	}
+	if !waitFor(5*time.Second, func() bool { return tools.Status().Step == "Downloading Deno" }) {
+		t.Fatalf("status %+v; want Deno downloading", tools.Status())
+	}
+	close(release)
+	if !waitFor(10*time.Second, func() bool { return tools.Status().State == ToolsReady }) {
+		t.Fatalf("setup never finished: %+v", tools.Status())
+	}
+	if tools.JSRuntime() == "" || f.count("/repos/yt-dlp/yt-dlp/releases/latest") != 0 {
+		t.Fatal("only Deno should have been downloaded")
+	}
+}
+
+func TestDenoAssetSelection(t *testing.T) {
+	for goarch, want := range map[string]string{"amd64": "deno-x86_64-pc-windows-msvc.zip", "arm64": "deno-aarch64-pc-windows-msvc.zip"} {
+		if got, err := denoAssetName(goarch); err != nil || got != want {
+			t.Errorf("Deno %s = %q, %v; want %q", goarch, got, err, want)
+		}
+	}
+	// 32-bit has no Deno build, so setup goes without rather than failing
+	f := newFakeGitHub(t)
+	f.ytdlp["yt-dlp_x86.exe"] = []byte("x86 yt-dlp")
+	tools := f.tools(t, "386")
+	tools.LookPath = onPath
+	if err := tools.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if tools.JSRuntime() != "" || f.count("/repos/denoland/deno/releases/latest") != 0 {
+		t.Fatal("a 32-bit setup must not look for Deno")
+	}
+}
+
+func TestParseSingleChecksum(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	cases := []string{
+		"\r\nAlgorithm : SHA256\r\nHash      : " + strings.ToUpper(digest) + "\r\nPath      : C:\\deno.zip\r\n",
+		digest + "  deno.zip\n",
+	}
+	for _, c := range cases {
+		if got, err := parseSingleChecksum(strings.NewReader(c)); err != nil || got != digest {
+			t.Errorf("parseSingleChecksum(%q) = %q, %v", c, got, err)
+		}
+	}
+	if _, err := parseSingleChecksum(strings.NewReader("Algorithm : SHA256\nHash : abc\n")); err == nil {
+		t.Error("a file without a digest must be an error")
 	}
 }

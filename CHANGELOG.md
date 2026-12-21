@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Helper:** Downloads work again with Use Firefox cookies on. YouTube now sends a signed-in
+  request a challenge that needs JavaScript, and without it every video failed with "Requested
+  format is not available". The helper downloads Deno, the runtime yt-dlp uses for it, after
+  yt-dlp and ffmpeg (about 45 MB more); an existing install keeps downloading while it arrives.
 - **Panel:** When the video's details can't be read, the panel says what to do, such as
   turning on Use Firefox cookies for YouTube's bot check, instead of yt-dlp's full error (still
   shown on hover). Quality lists up to 1080p while the details load or when they fail, instead

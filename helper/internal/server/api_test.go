@@ -162,6 +162,8 @@ func (f *fakeTools) FfmpegReady() bool {
 	return f.ready
 }
 
+func (f *fakeTools) JSRuntime() string { return "" }
+
 // Start moves a failed setup back to installing, as system.Tools.Start does.
 func (f *fakeTools) Start() {
 	f.mu.Lock()

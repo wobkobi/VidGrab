@@ -139,8 +139,8 @@ func runInstall() int {
 	fmt.Println("  2. That's it. The add-on finds the helper within a few seconds, no restart needed.")
 	if started {
 		fmt.Println()
-		fmt.Println("The helper is fetching yt-dlp and ffmpeg in the background if they are missing")
-		fmt.Println("(up to about 125 MB); the add-on's toolbar popup shows the progress.")
+		fmt.Println("The helper is fetching yt-dlp, ffmpeg and Deno in the background if they are missing")
+		fmt.Println("(up to about 170 MB); the add-on's toolbar popup shows the progress.")
 	}
 	fmt.Println()
 	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(report.InstalledPath)) {
