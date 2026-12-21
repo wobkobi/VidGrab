@@ -15,7 +15,7 @@ YouTube videos, Shorts and playlists, downloaded from Firefox on Windows in one 
 
 Needs Firefox 142+ and Windows 10 or 11 (x64; ARM runs it through emulation).
 
-1. **Download the helper**, `VidGrab-Setup-<version>.exe`, from the [latest release](https://github.com/wobkobi/VidGrab/releases/latest).
+1. **Download the helper**, `VidGrab-<version>-setup-x64.exe`, from the [latest release](https://github.com/wobkobi/VidGrab/releases/latest).
 2. **Double-click it once.** No admin rights needed. It isn't code-signed, so SmartScreen may say "Windows protected your PC"; click **More info > Run anyway**.
 3. **Install [VidGrab for YouTube](https://addons.mozilla.org/firefox/addon/vidgrab/)** from addons.mozilla.org.
 

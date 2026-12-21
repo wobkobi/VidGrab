@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **Helper:** The setup file carries its version, such as `VidGrab-Setup-2.15.1.exe`, so
+- **Helper:** The setup file carries its version, such as `VidGrab-2.15.1-setup-x64.exe`, so
   downloads of different versions are told apart. It still installs as the same helper.
 
 ## [2.15.0] - 2026-12-21

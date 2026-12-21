@@ -100,7 +100,7 @@ jobs:
         run: |
           node scripts/build-helper.mjs
           mkdir -p release
-          cp "dist/VidGrab-Setup-$VERSION.exe" release/
+          cp "dist/VidGrab-$VERSION-setup-x64.exe" release/
 
       # --approval-timeout 0 returns once AMO has the version, without waiting for the review,
       # which can take days. Firefox picks the version up from AMO after it is approved. AMO

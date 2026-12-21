@@ -31,7 +31,7 @@ type installFixture struct {
 func newInstallFixture(t *testing.T) *installFixture {
 	t.Helper()
 	root := t.TempDir()
-	self := filepath.Join(root, "Downloads", "VidGrab-Setup-2.15.1.exe")
+	self := filepath.Join(root, "Downloads", "VidGrab-2.15.1-setup-x64.exe")
 	if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
 		t.Fatal(err)
 	}

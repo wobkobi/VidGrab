@@ -24,7 +24,7 @@ if (!versionParts) throw new Error(`Version "${version}" isn't x.y.z or x.y.z-<l
 // Windows on ARM runs this amd64 build under its x64 emulation, so it gets no build of its own.
 // The version in the name tells downloads apart; the helper installs itself as vidgrab.exe
 // whatever the setup file is called.
-const NAME = `VidGrab-Setup-${version}.exe`;
+const NAME = `VidGrab-${version}-setup-x64.exe`;
 
 /**
  * Find a windres that targets 64-bit Windows: llvm-mingw ships the prefixed name, and a plain
