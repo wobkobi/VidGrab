@@ -21,8 +21,10 @@ const version =
 const versionParts = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]*?(\d+))?$/.exec(version ?? "");
 if (!versionParts) throw new Error(`Version "${version}" isn't x.y.z or x.y.z-<label><number>`);
 
-// Windows on ARM runs this amd64 build under its x64 emulation, so it gets no build of its own
-const NAME = "VidGrab-Setup.exe";
+// Windows on ARM runs this amd64 build under its x64 emulation, so it gets no build of its own.
+// The version in the name tells downloads apart; the helper installs itself as vidgrab.exe
+// whatever the setup file is called.
+const NAME = `VidGrab-Setup-${version}.exe`;
 
 /**
  * Find a windres that targets 64-bit Windows: llvm-mingw ships the prefixed name, and a plain

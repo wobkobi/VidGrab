@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.15.1] - 2026-12-21
+
+### Changed
+
+- **Helper:** The setup file carries its version, such as `VidGrab-Setup-2.15.1.exe`, so
+  downloads of different versions are told apart. It still installs as the same helper.
+
 ## [2.15.0] - 2026-12-21
 
 ### Added
