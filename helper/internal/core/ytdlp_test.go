@@ -691,7 +691,7 @@ func TestQualitiesSizeUsesOriginalAudio(t *testing.T) {
 }
 
 func TestBitrateCappable(t *testing.T) {
-	for requested, want := range map[string]bool{BitrateSource: true, "320": true, "128": true, "96": false, "abc": false} {
+	for requested, want := range map[string]bool{BitrateSource: true, "320": true, "128": true, "96": true, "64": false, "abc": false} {
 		if got := BitrateCappable(requested); got != want {
 			t.Errorf("BitrateCappable(%q) = %v, want %v", requested, got, want)
 		}
@@ -712,7 +712,11 @@ func TestCapBitrate(t *testing.T) {
 		{"source", 169, "192"},
 		{"source", 256, "256"},
 		{"source", 400, "320"},
-		{"source", 48, "96"},
+		// YouTube's low Opus tiers (about 50 and 70 kbps)
+		{"source", 48, "64"},
+		{"source", 70, "96"},
+		{"96", 50, "64"},
+		{"64", 400, "64"},
 		{"320", 135, "160"},
 		{"256", 129.5, "128"},
 		{"128", 135, "128"},

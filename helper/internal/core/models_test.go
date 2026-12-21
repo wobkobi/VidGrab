@@ -26,7 +26,7 @@ func TestDecodeJobRequestErrors(t *testing.T) {
 		{`{"url":"x","options":{"quality":1080.0,"kind":true}}`, "body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best' or a whole number from 144 to 4320"},
 		{`{"url":"x","options":[]}`, "body.options: Input should be a valid dictionary or object to extract fields from"},
 		{`{"url":5,"options":{"kind":"gif","quality":"4321"},"items":3}`, "body.url: Input should be a valid string; body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best' or a whole number from 144 to 4320; body.items: Input should be a valid string"},
-		{`{"url":"x","options":{"audio_bitrate":"64"}}`, "body.options.audio_bitrate: Input should be 'source', '320', '256', '192', '160', '128' or '96'"},
+		{`{"url":"x","options":{"audio_bitrate":"48"}}`, "body.options.audio_bitrate: Input should be 'source', '320', '256', '192', '160', '128', '96' or '64'"},
 		{`{"options":{}}`, "body.url: Field required"},
 	}
 	for _, c := range cases {
@@ -72,13 +72,13 @@ func TestAudioBitrateChoices(t *testing.T) {
 	if DefaultJobOptions().AudioBitrate != BitrateSource {
 		t.Fatalf("default bitrate %q", DefaultJobOptions().AudioBitrate)
 	}
-	for _, bitrate := range []string{`"source"`, `320`, `"256"`, `192`, `"160"`, `128`, `"96"`} {
+	for _, bitrate := range []string{`"source"`, `320`, `"256"`, `192`, `"160"`, `128`, `"96"`, `64`} {
 		req, err := DecodeJobRequest([]byte(`{"url":"x","options":{"audio_bitrate":` + bitrate + `}}`))
 		if err != nil || req.Options.AudioBitrate != strings.Trim(bitrate, `"`) {
 			t.Errorf("bitrate %s: %+v, %v", bitrate, req.Options, err)
 		}
 	}
-	for _, bitrate := range []string{`64`, `"224"`, `"Source"`, `""`} {
+	for _, bitrate := range []string{`48`, `"224"`, `"Source"`, `""`} {
 		if _, err := DecodeJobRequest([]byte(`{"url":"x","options":{"audio_bitrate":` + bitrate + `}}`)); err == nil {
 			t.Errorf("bitrate %s accepted", bitrate)
 		}

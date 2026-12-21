@@ -12,8 +12,9 @@ All notable changes to this project are documented here. The format follows
 - **Panel:** Quality lists every height the video has, including 4320p (8K), 240p, 144p and
   widescreen heights such as 1072p, each with its size estimate. A 1072p film still matches a
   1080p default or preset. Options offers 4320p, 240p and 144p too.
-- **Panel:** MP3 bitrate offers Match source, 128 and 96 kbps. YouTube's own sound tops out around
-  130-150 kbps, so 320, 256, 192 and 160 are gone. Match source encodes at the step that fits the
+- **Panel:** MP3 bitrate offers Match source, 128, 96 and 64 kbps, the last for long speech such
+  as audiobooks. YouTube's own sound tops out around 130-150 kbps, so 320, 256, 192 and 160 are
+  gone. Match source encodes at the step that fits the
   source (128 or 160 on most videos). A saved rate above 128 becomes Match source.
 - **Presets:** Podcast downloads an MP3 at 96 kbps, plenty for speech, with tags, cover and
   chapters.
@@ -21,7 +22,7 @@ All notable changes to this project are documented here. The format follows
   most music players can't play. Quality size estimates count the original audio track, not a
   bigger dub.
 - **Helper:** `/info` reports `audio_abr`, the source's audio bitrate. Jobs take any whole height
-  from 144 to 4320 as the quality and `source`, 256, 160 or 96 as the MP3 bitrate.
+  from 144 to 4320 as the quality and `source`, 256, 160, 96 or 64 as the MP3 bitrate.
 
 ### Changed
 

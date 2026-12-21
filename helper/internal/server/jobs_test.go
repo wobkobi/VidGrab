@@ -1725,9 +1725,9 @@ func TestMP3BitrateWithoutDetails(t *testing.T) {
 		t.Fatalf("view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
 	}
 
-	low := create(t, q, watchURL(videos[2]), mp3Options("96"))
+	low := create(t, q, watchURL(videos[2]), mp3Options("64"))
 	waitFor(t, func() bool { return status(t, q, low) == "complete" })
-	if view := snapshot(t, q, low); view.Options.AudioBitrate != "96" || view.Warning != "" {
+	if view := snapshot(t, q, low); view.Options.AudioBitrate != "64" || view.Warning != "" {
 		t.Fatalf("lowest step: view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
 	}
 }

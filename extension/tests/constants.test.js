@@ -328,12 +328,13 @@ test("mergeSettings moves old Movie and Music defaults to the new ones", () => {
 });
 
 test("menus offer only the MP3 bitrates YouTube can reach and higher saved ones match the source", () => {
-  assert.deepEqual(constants.AUDIO_BITRATES.map((b) => b.value), ["source", "128", "96"]);
+  assert.deepEqual(constants.AUDIO_BITRATES.map((b) => b.value), ["source", "128", "96", "64"]);
   const stored = (audio_bitrate) => constants.mergeSettings({version: 4, defaults: {kind: "audio", audio_format: "mp3", audio_bitrate}}).defaults.audio_bitrate;
   for (const above of ["320", "256", "192", "160"]) assert.equal(stored(above), "source");
   assert.equal(stored("128"), "128");
   assert.equal(stored("96"), "96");
-  assert.equal(stored("64"), "source");
+  assert.equal(stored("64"), "64");
+  assert.equal(stored("48"), "source");
 });
 
 test("sendableOptions sends only the chosen kind's fields", () => {
@@ -354,7 +355,9 @@ test("bitrateCap is the smallest step the source fits under", () => {
   assert.equal(constants.bitrateCap(169), 192);
   assert.equal(constants.bitrateCap(256), 256);
   assert.equal(constants.bitrateCap(400), 320);
-  assert.equal(constants.bitrateCap(48), 96);
+  // YouTube's low Opus tiers (about 50 and 70 kbps)
+  assert.equal(constants.bitrateCap(48), 64);
+  assert.equal(constants.bitrateCap(70), 96);
   for (const unknown of [undefined, null, 0, -5, "x"]) assert.equal(constants.bitrateCap(unknown), 0);
   assert.equal(constants.DEFAULT_SETTINGS.defaults.audio_bitrate, constants.BITRATE_SOURCE);
   assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "96"}}).defaults.audio_bitrate, "96");

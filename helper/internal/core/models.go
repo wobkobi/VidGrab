@@ -43,7 +43,7 @@ var (
 	Codecs        = []string{"any", "h264", "vp9", "av1"}
 	Containers    = []string{"mp4", "mkv"}
 	AudioFormats  = []string{"mp3", "m4a"}
-	AudioBitrates = []string{BitrateSource, "320", "256", "192", "160", "128", "96"}
+	AudioBitrates = []string{BitrateSource, "320", "256", "192", "160", "128", "96", "64"}
 	// FileExistsPolicies are the JobOptions.FileExists choices
 	FileExistsPolicies = []string{FileExistsAsk, FileExistsSkip, FileExistsReplace, FileExistsKeep}
 	// ResolveActions are what POST /jobs/{id}/resolve can decide for a waiting job

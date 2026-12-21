@@ -97,15 +97,17 @@ YTDL.constants = (function () {
   // big channels, and an MP3 above the source is bigger without sounding better, so the helper
   // lowers any choice to the step the source fits under (see bitrateCap). "source" asks for that
   // step outright and also picks up YouTube Music Premium's 256 kbps track. Menus offer only
-  // "source", 128 for a set size and 96 for talk; 320, 192 could never be reached on YouTube. The
-  // other steps keep "Match source" close to the source and are still accepted from older
-  // settings and add-ons.
+  // "source", 128 for a set size, 96 for talk and 64 for long speech (YouTube's own lowest tiers
+  // are about 50 and 70 kbps; below 64 an MP3 sounds muffled even for voices). 320, 192 could
+  // never be reached on YouTube. The other steps keep "Match source" close to the source and are
+  // still accepted from older settings and add-ons.
   const BITRATE_SOURCE = "source";
-  const BITRATE_STEPS = [320, 256, 192, 160, 128, 96];
+  const BITRATE_STEPS = [320, 256, 192, 160, 128, 96, 64];
   const AUDIO_BITRATES = [
     {value: BITRATE_SOURCE, label: "Match source"},
     {value: "128", label: "128 kbps"},
     {value: "96", label: "96 kbps"},
+    {value: "64", label: "64 kbps (speech)"},
   ];
 
   // How far over a step a source may be and still count as that step: YouTube's 128 kbps AAC

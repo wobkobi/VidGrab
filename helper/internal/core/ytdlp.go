@@ -313,7 +313,7 @@ func summaryTemplate(opts JobOptions) string {
 const FallbackBitrate = "160"
 
 // bitrateSteps are the MP3 bitrates CapBitrate rounds a source up to, lowest first.
-var bitrateSteps = []int{96, 128, 160, 192, 256, 320}
+var bitrateSteps = []int{64, 96, 128, 160, 192, 256, 320}
 
 // bitrateSlack is how far over a step a source may be and still count as that step. YouTube's
 // 128 kbps AAC reports about 129.5, which would otherwise cap at 160 and inflate the MP3.
