@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.15.2] - 2026-12-22
+
+### Fixed
+
+- **Helper:** A tools setup test no longer fails now and then on Windows by ending while Deno
+  is still downloading in the background.
+
 ## [2.15.1] - 2026-12-21
 
 ### Changed

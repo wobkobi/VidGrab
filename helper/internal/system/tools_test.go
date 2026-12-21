@@ -194,6 +194,16 @@ func (f *fakeGitHub) tools(t *testing.T, goarch string) *Tools {
 	tools.GOARCH = goarch
 	tools.IgnorePathFFmpeg = false
 	tools.LookPath = notFound
+	// Registered after t.TempDir, so it runs first: a setup still downloading in the background
+	// (Deno after a test has checked yt-dlp and ffmpeg) would otherwise be writing into the
+	// folder while it is removed, which Windows refuses
+	t.Cleanup(func() {
+		waitFor(10*time.Second, func() bool {
+			tools.mu.Lock()
+			defer tools.mu.Unlock()
+			return !tools.running
+		})
+	})
 	return tools
 }
 
