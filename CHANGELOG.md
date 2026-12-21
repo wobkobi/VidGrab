@@ -5,6 +5,42 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.15.0] - 2026-12-21
+
+### Added
+
+- **Panel:** Quality lists every height the video has, including 4320p (8K), 240p, 144p and
+  widescreen heights such as 1072p, each with its size estimate. A 1072p film still matches a
+  1080p default or preset. Options offers 4320p, 240p and 144p too.
+- **Panel:** MP3 bitrate offers Match source, 128, 96 and 64 kbps, the last for long speech such
+  as audiobooks. YouTube's own sound tops out around 130-150 kbps, so 320, 256, 192 and 160 are
+  gone. Match source encodes at the step that fits the
+  source (128 or 160 on most videos). A saved rate above 128 becomes Match source.
+- **Presets:** Podcast downloads an MP3 at 96 kbps, plenty for speech, with tags, cover and
+  chapters.
+- **Helper:** An M4A download keeps an AAC track over YouTube's 5.1 AC-3 or E-AC-3 ones, which
+  most music players can't play. Quality size estimates count the original audio track, not a
+  bigger dub.
+- **Helper:** `/info` reports `audio_abr`, the source's audio bitrate. Jobs take any whole height
+  from 144 to 4320 as the quality and `source`, 256, 160, 96 or 64 as the MP3 bitrate.
+
+### Changed
+
+- **Helper:** An MP3 never goes above the source's bitrate: any higher choice, including one from
+  the one-click button or a playlist, is lowered to the source's step. A source up to 5% over a
+  step counts as that step, so YouTube's 129.5 kbps AAC gives 128, and dubbed tracks don't count.
+  The popup shows the rate it was encoded at. Needs helper 2.15.0, so the popup asks older helpers to update.
+- **Presets:** Each embeds only what its use needs. Standard adds tags and chapters, Movie saves
+  MKV so YouTube's own VP9/AV1 video and Opus sound are kept untouched, and Music is an MP3 at the
+  source's rate with tags and cover (it was MP3 320 kbps with chapters). Phone and Video podcast
+  are gone; a default that matched one now shows as Custom and downloads the same way.
+- **Options:** The default download embeds tags and chapters and uses Match source for MP3. A
+  saved default that was the old Standard, Movie or Music moves to the new one.
+- **Panel:** A choice above what the video has shows its closest entry marked (closest here) and
+  is kept for other videos. Quality and Bitrate say (loading) until the video's details arrive.
+- **Downloads:** A video download sends only video options, so older helpers keep downloading video
+  until they are updated.
+
 ## [2.14.2] - 2026-12-19
 
 ### Changed

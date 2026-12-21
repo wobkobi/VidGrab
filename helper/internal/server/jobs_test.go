@@ -1631,6 +1631,107 @@ func TestDubsListFailureWarns(t *testing.T) {
 	}
 }
 
+// audioSourceRaw is a video's -J JSON with one audio-only stream at abr kbps.
+func audioSourceRaw(abr float64) map[string]any {
+	return map[string]any{"id": videos[0], "title": "Song", "formats": []any{
+		map[string]any{"format_id": "251", "vcodec": "none", "acodec": "opus", "abr": abr},
+		map[string]any{"format_id": "18", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "abr": 320.0},
+	}}
+}
+
+// mp3Options are MP3 download options at bitrate.
+func mp3Options(bitrate string) core.JobOptions {
+	opts := defaults()
+	opts.Kind, opts.AudioFormat, opts.AudioBitrate = "audio", "mp3", bitrate
+	return opts
+}
+
+// An MP3 at "source" or above the source's audio encodes at the source's step (135 kbps > 160),
+// and the stream summary and the job's options show that number, never "source"
+func TestMP3BitrateCappedAtSource(t *testing.T) {
+	cases := []struct {
+		name, bitrate string
+		cached        bool
+		want          string
+	}{
+		{"source from loaded details", core.BitrateSource, true, "160"},
+		{"source fetched", core.BitrateSource, false, "160"},
+		{"number above the source", "320", true, "160"},
+		{"number below the source", "128", true, "128"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			starter := &fakeStarter{factory: func() *fakeProc { return newFakeProc(nil, 0, false) }}
+			var fetches atomic.Int32
+			opts := []queueOpt{func(cfg *QueueConfig) {
+				cfg.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+					fetches.Add(1)
+					return audioSourceRaw(135), time.Now(), nil
+				}
+			}}
+			if c.cached {
+				opts = append(opts, withCachedInfo(audioSourceRaw(135), time.Now()))
+			}
+			q := makeQueue(t, t.TempDir(), starter, opts...)
+			id := create(t, q, watchURL(videos[0]), mp3Options(c.bitrate))
+			waitFor(t, func() bool { return status(t, q, id) == "complete" })
+			p := starter.proc(0)
+			if got := p.argAfter("--audio-quality"); got != c.want+"K" {
+				t.Fatalf("--audio-quality %q", got)
+			}
+			if !strings.Contains(strings.Join(p.args, " "), "before_dl:MP3, "+c.want+" kbps,") {
+				t.Fatalf("summary not at %s kbps: %v", c.want, p.args)
+			}
+			view := snapshot(t, q, id)
+			if view.Options.AudioBitrate != c.want || view.Warning != "" {
+				t.Fatalf("view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
+			}
+			if c.cached && fetches.Load() != 0 {
+				t.Fatalf("%d fetches with the details loaded", fetches.Load())
+			}
+		})
+	}
+}
+
+// Without details the job fetches them; when that fails "source" encodes at the fallback and a
+// number asked for is used as given, each with a warning naming the rate, except at the lowest
+// step, which no source could have lowered
+func TestMP3BitrateWithoutDetails(t *testing.T) {
+	starter := &fakeStarter{factory: func() *fakeProc { return newFakeProc(nil, 0, false) }}
+	var fetches atomic.Int32
+	q := makeQueue(t, t.TempDir(), starter, func(c *QueueConfig) {
+		c.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
+			fetches.Add(1)
+			return nil, time.Time{}, errors.New("HTTP Error 429")
+		}
+	})
+	id := create(t, q, watchURL(videos[0]), mp3Options(core.BitrateSource))
+	waitFor(t, func() bool { return status(t, q, id) == "complete" })
+	if got := starter.proc(0).argAfter("--audio-quality"); got != core.FallbackBitrate+"K" {
+		t.Fatalf("--audio-quality %q", got)
+	}
+	view := snapshot(t, q, id)
+	if view.Options.AudioBitrate != core.FallbackBitrate || !strings.Contains(view.Warning, core.FallbackBitrate+" kbps") {
+		t.Fatalf("view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
+	}
+
+	before := fetches.Load()
+	set := create(t, q, watchURL(videos[1]), mp3Options("320"))
+	waitFor(t, func() bool { return status(t, q, set) == "complete" })
+	if got := starter.procFor(t, watchURL(videos[1])).argAfter("--audio-quality"); got != "320K" || fetches.Load() != before+1 {
+		t.Fatalf("--audio-quality %q after %d fetches", got, fetches.Load()-before)
+	}
+	if view := snapshot(t, q, set); view.Options.AudioBitrate != "320" || !strings.Contains(view.Warning, "320 kbps") {
+		t.Fatalf("view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
+	}
+
+	low := create(t, q, watchURL(videos[2]), mp3Options("64"))
+	waitFor(t, func() bool { return status(t, q, low) == "complete" })
+	if view := snapshot(t, q, low); view.Options.AudioBitrate != "64" || view.Warning != "" {
+		t.Fatalf("lowest step: view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
+	}
+}
+
 func TestFailedAudioFixWarns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a ["+videos[0]+"].mp4")

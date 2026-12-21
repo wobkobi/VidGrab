@@ -10,6 +10,9 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
+// Qualities are the add-on's usual quality steps, every one of which ValidQuality must accept.
+var Qualities = []string{"best", "4320", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
+
 // The expected details pin the exact 400 "Invalid request" text the add-on shows for each body.
 func TestDecodeJobRequestErrors(t *testing.T) {
 	cases := []struct{ body, detail string }{
@@ -20,10 +23,10 @@ func TestDecodeJobRequestErrors(t *testing.T) {
 		{`null`, "body: Field required"},
 		{`{bad`, "body.1: JSON decode error"},
 		{`{"url":"x"} x`, "body.12: JSON decode error"},
-		{`{"url":"x","options":{"quality":1080.0,"kind":true}}`, "body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best', '2160', '1440', '1080', '720', '480' or '360'"},
+		{`{"url":"x","options":{"quality":1080.0,"kind":true}}`, "body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best' or a whole number from 144 to 4320"},
 		{`{"url":"x","options":[]}`, "body.options: Input should be a valid dictionary or object to extract fields from"},
-		{`{"url":5,"options":{"kind":"gif","quality":"999"},"items":3}`, "body.url: Input should be a valid string; body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best', '2160', '1440', '1080', '720', '480' or '360'; body.items: Input should be a valid string"},
-		{`{"url":"x","options":{"audio_bitrate":"64"}}`, "body.options.audio_bitrate: Input should be '320', '192' or '128'"},
+		{`{"url":5,"options":{"kind":"gif","quality":"4321"},"items":3}`, "body.url: Input should be a valid string; body.options.kind: Input should be 'video' or 'audio'; body.options.quality: Input should be 'best' or a whole number from 144 to 4320; body.items: Input should be a valid string"},
+		{`{"url":"x","options":{"audio_bitrate":"48"}}`, "body.options.audio_bitrate: Input should be 'source', '320', '256', '192', '160', '128', '96' or '64'"},
 		{`{"options":{}}`, "body.url: Field required"},
 	}
 	for _, c := range cases {
@@ -31,6 +34,53 @@ func TestDecodeJobRequestErrors(t *testing.T) {
 		var verr *ValidationError
 		if !errors.As(err, &verr) || err.Error() != c.detail {
 			t.Errorf("DecodeJobRequest(%s) error = %v\nwant %s", c.body, err, c.detail)
+		}
+	}
+}
+
+// The add-on sends whatever heights /info reported, so any whole height in range passes, as a
+// JSON number or a string; anything else gets the range message.
+func TestQualityAcceptsAnyHeightInRange(t *testing.T) {
+	for _, quality := range []string{`"best"`, `144`, `"144"`, `"240"`, `800`, `"1072"`, `"4320"`, `4320`} {
+		req, err := DecodeJobRequest([]byte(`{"url":"x","options":{"quality":` + quality + `}}`))
+		if err != nil || req.Options.Quality != strings.Trim(quality, `"`) {
+			t.Errorf("quality %s: %+v, %v", quality, req.Options, err)
+		}
+	}
+	for _, quality := range []string{`99`, `143`, `"4321"`, `"abc"`, `"0720"`, `"+720"`, `" 720"`, `720.5`, `"720.0"`, `""`, `true`, `null`} {
+		_, err := DecodeJobRequest([]byte(`{"url":"x","options":{"quality":` + quality + `}}`))
+		if err == nil || err.Error() != "body.options.quality: Input should be 'best' or a whole number from 144 to 4320" {
+			t.Errorf("quality %s: error %v", quality, err)
+		}
+	}
+	for _, quality := range Qualities {
+		opts := DefaultJobOptions()
+		opts.Quality = quality
+		if err := opts.Validate(); err != nil {
+			t.Errorf("Validate(%s) = %v", quality, err)
+		}
+	}
+	bad := DefaultJobOptions()
+	bad.Quality = "4321"
+	if err := bad.Validate(); err == nil || err.Error() != "quality: Input should be 'best' or a whole number from 144 to 4320" {
+		t.Fatalf("Validate = %v", err)
+	}
+}
+
+// Older add-ons send 320, 192 or 128, so those stay valid beside the new steps and "source".
+func TestAudioBitrateChoices(t *testing.T) {
+	if DefaultJobOptions().AudioBitrate != BitrateSource {
+		t.Fatalf("default bitrate %q", DefaultJobOptions().AudioBitrate)
+	}
+	for _, bitrate := range []string{`"source"`, `320`, `"256"`, `192`, `"160"`, `128`, `"96"`, `64`} {
+		req, err := DecodeJobRequest([]byte(`{"url":"x","options":{"audio_bitrate":` + bitrate + `}}`))
+		if err != nil || req.Options.AudioBitrate != strings.Trim(bitrate, `"`) {
+			t.Errorf("bitrate %s: %+v, %v", bitrate, req.Options, err)
+		}
+	}
+	for _, bitrate := range []string{`48`, `"224"`, `"Source"`, `""`} {
+		if _, err := DecodeJobRequest([]byte(`{"url":"x","options":{"audio_bitrate":` + bitrate + `}}`)); err == nil {
+			t.Errorf("bitrate %s accepted", bitrate)
 		}
 	}
 }
@@ -138,7 +188,7 @@ func TestSettingsApplyAndJSON(t *testing.T) {
 
 func TestJobOptionsJSONAndValidate(t *testing.T) {
 	data, _ := json.Marshal(DefaultJobOptions())
-	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"192","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false,"embed_dubs":false,"file_exists":"keep","number_prefix":false,"download_dir":""}` {
+	if string(data) != `{"kind":"video","quality":"best","codec":"any","container":"mp4","audio_format":"mp3","audio_bitrate":"source","max_size_mb":0,"clip_start":0,"clip_end":0,"embed_tags":false,"embed_thumbnail":false,"embed_chapters":false,"embed_subs":false,"embed_dubs":false,"file_exists":"keep","number_prefix":false,"download_dir":""}` {
 		t.Fatalf("json = %s", data)
 	}
 	if DefaultJobOptions().Validate() != nil {

@@ -255,6 +255,10 @@ type job struct {
 	// its format or progress, or loaded the details instead); read-ahead waits for it (see
 	// prefetchLocked)
 	extracted bool
+	// bitrate is the kbps an MP3 job's last run encoded at, its audio_bitrate resolved against
+	// the source (see resolveBitrate); the view shows it in place of the one asked for. options keeps
+	// what was asked, so every run resolves it afresh.
+	bitrate string
 }
 
 func optional(s string) *string {
@@ -283,7 +287,7 @@ func (j *job) view() JobView {
 		Filepath:   optional(j.filepath),
 		Error:      optional(j.errMsg),
 		Detail:     optional(j.detail),
-		Options:    j.options,
+		Options:    j.viewOptions(),
 		CreatedAt:  j.createdAt,
 		Format:     j.format,
 		Converted:  j.converted,
@@ -293,6 +297,16 @@ func (j *job) view() JobView {
 		Skipped:    j.skipped && j.status == StatusComplete,
 		Details:    j.queuedDetails(),
 	}
+}
+
+// viewOptions is the job's options for its view, with the MP3 bitrate a run resolved in place
+// of the one asked for, so the popup shows real kbps. The caller holds the queue lock.
+func (j *job) viewOptions() core.JobOptions {
+	opts := j.options
+	if j.bitrate != "" {
+		opts.AudioBitrate = j.bitrate
+	}
+	return opts
 }
 
 // joinWarnings joins the warnings that are set with "; ".
@@ -1502,12 +1516,21 @@ func (q *JobQueue) run(j *job, runID int, ahead *prefetch) {
 		q.settle(j, runID, q.runSized(j, runID, tools, info, cookies, fragments))
 		return
 	}
+	opts := j.options
+	if opts.Kind == "audio" && opts.AudioFormat == "mp3" {
+		opts.AudioBitrate, info = q.resolveBitrate(j, runID, cookies, info)
+		if q.stopped(j, runID) {
+			q.settle(j, runID, outcome{})
+			return
+		}
+	}
 	var dubs []string
 	var sound *core.StreamFormat
 	var dubsCodec string
 	if ffmpeg && j.options.EmbedDubs && j.options.Kind == "video" {
 		if info == nil {
-			info = q.dubsInfo(j, runID, cookies)
+			info = q.fetchDetails(j, runID, cookies, "list audio tracks for",
+				"Couldn't list the dubbed audio tracks, so only the original sound was downloaded")
 		}
 		// langs stays nil when the fetch failed, since the video's dubs are then unknown
 		var langs []string
@@ -1522,7 +1545,7 @@ func (q *JobQueue) run(j *job, runID int, ahead *prefetch) {
 			return
 		}
 	}
-	args := core.BuildArgs(j.options, j.url, j.outDir, cookies, fragments, ffmpeg, tools, dubs...)
+	args := core.BuildArgs(opts, j.url, j.outDir, cookies, fragments, ffmpeg, tools, dubs...)
 	streams := core.ExpectedStreams(j.options, ffmpeg)
 	// A clip is one ffmpeg run whatever it holds, so only a full download counts every track
 	if len(dubs) > 0 && !j.options.Clipped() {
@@ -1680,23 +1703,56 @@ func (q *JobQueue) cachedInfo(j *job, cookies bool) *videoJSON {
 	return &videoJSON{raw: raw, at: at}
 }
 
-// dubsInfo fetches the video info a dubbed download lists its audio tracks from, or returns nil
-// when it can't, so the job falls back to its normal single-track download (with a warning
-// unless the run was stopped). Like runSized, the fetch gets its own context that a pause,
+// fetchDetails fetches the video info a run needs when none was loaded (a dubbed download's
+// audio tracks, an MP3's source bitrate), or returns nil when it can't, so the job takes its
+// fallback. Unless the run was stopped, a failure is logged as "could not <purpose> <id>" and
+// warning, when not empty, is shown on the job. Like runSized, the fetch gets its own context that a pause,
 // cancel or shutdown ends at once (see runInfo).
-func (q *JobQueue) dubsInfo(j *job, runID int, cookies bool) *videoJSON {
+func (q *JobQueue) fetchDetails(j *job, runID int, cookies bool, purpose, warning string) *videoJSON {
 	if q.videoInfo == nil {
 		return nil
 	}
 	info, err := q.runInfo(j, runID, cookies)
 	if err != nil {
 		if !q.stopped(j, runID) {
-			log.Printf("jobs: could not list audio tracks for %s, keeping one: %v", j.videoID, err)
-			q.warn(j, runID, "Couldn't list the dubbed audio tracks, so only the original sound was downloaded")
+			log.Printf("jobs: could not %s %s: %v", purpose, j.videoID, err)
+			if warning != "" {
+				q.warn(j, runID, warning)
+			}
 		}
 		return nil
 	}
 	return info
+}
+
+// resolveBitrate returns the kbps an MP3 job encodes at, its audio_bitrate capped at the
+// source's audio (core.CapBitrate), and records it for the view. A job without loaded details
+// fetches them, whatever it asked for, so a saved 320 from the one-click button is capped like
+// one from the panel; the download then loads them, so the fetch costs no extra extraction. When
+// the fetch fails "source" encodes at core.FallbackBitrate and a number is used as given. info,
+// or what was fetched, is returned so the run does not fetch it again. A run stopped during the
+// fetch records nothing, so a paused job doesn't show the fallback.
+func (q *JobQueue) resolveBitrate(j *job, runID int, cookies bool, info *videoJSON) (string, *videoJSON) {
+	requested := j.options.AudioBitrate
+	if info == nil {
+		// Only worth a warning when the source's rate could have lowered the request
+		warning := ""
+		if core.BitrateCappable(requested) {
+			warning = "Couldn't read the source's audio bitrate, so the MP3 was encoded at " + core.CapBitrate(requested, 0) + " kbps"
+		}
+		info = q.fetchDetails(j, runID, cookies, "read the source audio bitrate of", warning)
+	}
+	abr := 0.0
+	if info != nil {
+		abr = core.SourceAudioABR(info.raw)
+	}
+	bitrate := core.CapBitrate(requested, abr)
+	q.mu.Lock()
+	if j.stoppedRun != runID {
+		j.bitrate = bitrate
+	}
+	q.mu.Unlock()
+	return bitrate, info
 }
 
 // dubbedAudio returns the audio ids in raw, the video's full info, for a download that keeps

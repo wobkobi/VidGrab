@@ -3,7 +3,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 YTDL.constants = (function () {
   // Bump when a stored value needs migrating; see mergeSettings
-  const SETTINGS_VERSION = 3;
+  const SETTINGS_VERSION = 4;
 
   const DEFAULT_SETTINGS = Object.freeze({
     version: SETTINGS_VERSION,
@@ -13,13 +13,14 @@ YTDL.constants = (function () {
       codec: "any",
       container: "mp4",
       audio_format: "mp3",
-      audio_bitrate: "192",
+      // "source" is the highest step the video's own sound supports; see AUDIO_BITRATES
+      audio_bitrate: "source",
       // Target file size in MB for video (0 = no limit); see MAX_SIZES
       max_size_mb: 0,
-      // What gets embedded besides the streams; see METADATA
-      embed_tags: false,
+      // What gets embedded besides the streams; see METADATA. Tags and chapters make it Standard
+      embed_tags: true,
       embed_thumbnail: false,
-      embed_chapters: false,
+      embed_chapters: true,
       embed_subs: false,
       embed_dubs: false,
     }),
@@ -57,12 +58,15 @@ YTDL.constants = (function () {
 
   const QUALITIES = [
     {value: "best", label: "Best available"},
+    {value: "4320", label: "4320p (8K)"},
     {value: "2160", label: "2160p (4K)"},
     {value: "1440", label: "1440p"},
     {value: "1080", label: "1080p"},
     {value: "720", label: "720p"},
     {value: "480", label: "480p"},
     {value: "360", label: "360p"},
+    {value: "240", label: "240p"},
+    {value: "144", label: "144p"},
   ];
 
   const CODECS = [
@@ -89,11 +93,54 @@ YTDL.constants = (function () {
     {value: "m4a", label: "M4A"},
   ];
 
+  // MP3 bitrates. YouTube's original track is a 129.5 kbps AAC plus a 105-150 kbps Opus, even on
+  // big channels, and an MP3 above the source is bigger without sounding better, so the helper
+  // lowers any choice to the step the source fits under (see bitrateCap). "source" asks for that
+  // step outright and also picks up YouTube Music Premium's 256 kbps track. Menus offer only
+  // "source", 128 for a set size, 96 for talk and 64 for long speech (YouTube's own lowest tiers
+  // are about 50 and 70 kbps; below 64 an MP3 sounds muffled even for voices). 320, 192 could
+  // never be reached on YouTube. The other steps keep "Match source" close to the source and are
+  // still accepted from older settings and add-ons.
+  const BITRATE_SOURCE = "source";
+  const BITRATE_STEPS = [320, 256, 192, 160, 128, 96, 64];
   const AUDIO_BITRATES = [
-    {value: "320", label: "320 kbps"},
-    {value: "192", label: "192 kbps"},
+    {value: BITRATE_SOURCE, label: "Match source"},
     {value: "128", label: "128 kbps"},
+    {value: "96", label: "96 kbps"},
+    {value: "64", label: "64 kbps (speech)"},
   ];
+
+  // How far over a step a source may be and still count as that step: YouTube's 128 kbps AAC
+  // reports about 129.5, which would otherwise cap at 160. Matches the helper's bitrateSlack.
+  const BITRATE_SLACK = 1.05;
+
+  /**
+   * The highest MP3 bitrate worth encoding for a source: the smallest of {@link BITRATE_STEPS} it
+   * fits under, allowing {@link BITRATE_SLACK} over, so a 129.5 kbps AAC track gets 128 and a 135
+   * kbps Opus one 160. Matches the helper's CapBitrate.
+   * @param {unknown} abr - The source's audio bitrate in kbps, from /info's audio_abr.
+   * @returns {number} The cap in kbps, or 0 when the source's bitrate is unknown.
+   */
+  function bitrateCap(abr) {
+    const n = Number(abr);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const above = BITRATE_STEPS.filter((step) => step * BITRATE_SLACK >= n);
+    return above.length ? Math.min(...above) : Math.max(...BITRATE_STEPS);
+  }
+
+  /**
+   * A stored MP3 bitrate as one the menus offer: anything above 128 becomes "source", the rate
+   * the helper already lowered it to on YouTube.
+   * @param {unknown} value - Stored audio_bitrate.
+   * @param {string} fallback - Default when the value is not a known bitrate.
+   * @returns {string} A value from {@link AUDIO_BITRATES}.
+   */
+  function storedBitrate(value, fallback) {
+    if (AUDIO_BITRATES.some((b) => b.value === value)) return value;
+    const n = Number(value);
+    if (!BITRATE_STEPS.includes(n)) return fallback;
+    return BITRATE_SOURCE;
+  }
 
   // Max size presets, a ladder of common upload limits: 10 MB free GitHub and many forums, 20 MB
   // Discord's free limit (since August 2026), 25 MB Gmail and Outlook, 50 MB Discord Nitro Basic,
@@ -165,11 +212,11 @@ YTDL.constants = (function () {
   const HELPER_MISSING_ERROR = "VidGrab helper not installed";
   const HELPER_MISSING_DETAIL = "Download the VidGrab helper and run it once";
 
-  // Oldest helper this add-on fully works with (2.13.0 added the dubbed audio choice). Raise it
-  // when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
-  // version: every release rebuilds the helper, so that would ask for a reinstall on every
-  // add-on-only patch.
-  const MIN_HELPER_VERSION = "2.14.0";
+  // Oldest helper this add-on fully works with (2.15.0 accepts any height as the quality, the
+  // "source" and new MP3 bitrates, and reports audio_abr). Raise it when the add-on starts
+  // relying on something a newer helper adds. It isn't the add-on's own version: every release
+  // rebuilds the helper, so that would ask for a reinstall on every add-on-only patch.
+  const MIN_HELPER_VERSION = "2.15.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
@@ -235,19 +282,21 @@ YTDL.constants = (function () {
     audio: ["audio_format", "audio_bitrate"],
   });
 
-  // Ready-made downloads for the Preset select in the panel and on the options page. Standard is
-  // DEFAULT_SETTINGS.defaults, so a fresh install shows it. Discord's "any" codec is H.264, since
-  // a max size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the
-  // select shows when the choices match no preset.
+  // Ready-made downloads for the Preset select in the panel and on the options page, each
+  // embedding only what its use needs. Standard is DEFAULT_SETTINGS.defaults, so a fresh install
+  // shows it. Movie is MKV so YouTube's VP9/AV1 and Opus streams are kept as they are (MP4
+  // prefers AAC sound). Music matches the source's bitrate and has no chapters, which music
+  // players ignore in an MP3. Podcast's 96 kbps is plenty for speech and a quarter smaller than
+  // the 128 most videos' sound comes to. Discord's "any" codec is H.264, since a max
+  // size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the select shows
+  // when the choices match no preset.
   const PRESET_CUSTOM = "custom";
-  const ALL_EMBEDS = ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs"];
   const DOWNLOAD_PRESETS = Object.freeze([
-    {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: []},
-    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: [...ALL_EMBEDS, "embed_dubs"]},
-    {value: "music", label: "Music / podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
-    {value: "video_podcast", label: "Video podcast", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_chapters"]},
+    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mkv", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs", "embed_dubs"]},
+    {value: "music", label: "Music", options: {kind: "audio", audio_format: "mp3", audio_bitrate: BITRATE_SOURCE}, embeds: ["embed_tags", "embed_thumbnail"]},
+    {value: "podcast", label: "Podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "96"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
     {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
-    {value: "phone", label: "Phone", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail"]},
     {value: PRESET_CUSTOM, label: "Custom", options: null, embeds: []},
   ]);
 
@@ -320,7 +369,9 @@ YTDL.constants = (function () {
   /**
    * The options as they go to the helper: a metadata choice the download can't carry (a max
    * size, a clip, an audio file) goes as off, so the job's details list only what is embedded,
-   * and a video max size always saves MP4.
+   * and a video max size always saves MP4. Only the chosen kind's fields go (the helper fills
+   * the rest with its defaults), so a video job never carries an MP3 bitrate an older helper
+   * would reject.
    * @param {object} options - Job options or settings defaults.
    * @returns {object} A fresh options object.
    */
@@ -328,6 +379,8 @@ YTDL.constants = (function () {
     const sent = {...(options || {})};
     for (const {key} of METADATA) sent[key] = sent[key] === true && !metadataBlocked(key, sent);
     if (sent.kind === "video" && Number(sent.max_size_mb) > 0) sent.container = "mp4";
+    const otherKind = sent.kind === "audio" ? ["quality", "codec", "container", "max_size_mb"] : ["audio_format", "audio_bitrate"];
+    for (const key of otherKind) delete sent[key];
     return sent;
   }
 
@@ -350,7 +403,8 @@ YTDL.constants = (function () {
   function streamsText(o) {
     if (o.kind === "audio") {
       const fmt = String(o.audio_format || "").toUpperCase();
-      return o.audio_format === "mp3" ? `${fmt} ${o.audio_bitrate} kbps` : fmt;
+      if (o.audio_format !== "mp3") return fmt;
+      return o.audio_bitrate === BITRATE_SOURCE ? `${fmt} source rate` : `${fmt} ${o.audio_bitrate} kbps`;
     }
     const size = Number(o.max_size_mb) > 0 ? Number(o.max_size_mb) : 0;
     const codec = size && o.codec !== "av1" ? "" : CODEC_NAMES[o.codec] || "";
@@ -514,6 +568,34 @@ YTDL.constants = (function () {
     return Math.min(LIMITS.max_size_mb.max, n);
   }
 
+  // Presets as they were before version 4, for migratePresetDefaults: the fields each set and
+  // the embeds it ticked, each moved onto that preset's version 4 form
+  const OLD_PRESETS = [
+    {fields: {kind: "video", quality: "best", codec: "any", container: "mp4"}, embeds: [], to: "standard"},
+    {fields: {kind: "video", quality: "best", codec: "any", container: "mp4"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs", "embed_dubs"], to: "movie"},
+    {fields: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"], to: "music"},
+  ];
+
+  /**
+   * Move saved defaults from before version 4 that were exactly an old Standard, Movie or Music
+   * onto that preset's new form: whoever picked a preset follows what it now means. A video one
+   * also needs no max size. Anything else, and anything saved from version 4 on, is a choice and
+   * stays.
+   * @param {object} defaults - The stored defaults.
+   * @param {number} storedVersion - The stored settings version.
+   * @returns {object} The defaults, moved onto the new preset when they were an old one.
+   */
+  function migratePresetDefaults(defaults, storedVersion) {
+    if (storedVersion >= 4) return defaults;
+    const d = defaults;
+    const old = OLD_PRESETS.find(({fields, embeds}) => {
+      if (!Object.entries(fields).every(([key, value]) => d[key] === value)) return false;
+      if (fields.kind === "video" && Number(d.max_size_mb) > 0) return false;
+      return METADATA.every(({key}) => (d[key] === true) === embeds.includes(key));
+    });
+    return old ? {...d, ...presetOptions(old.to)} : defaults;
+  }
+
   /**
    * Merge a stored settings object over {@link DEFAULT_SETTINGS}. `defaults` and
    * `selectors` merge key by key; unknown or invalid values fall back to the default
@@ -526,17 +608,21 @@ YTDL.constants = (function () {
    *
    * Version 3 adds the file settings (file_exists, number_prefix, download_dir). Older settings
    * have none, so they take the defaults and need no other change.
+   *
+   * Version 4 reworks the presets. A default saved before then that was exactly the old
+   * Standard, Movie or Music moves to its new form (see migratePresetDefaults), so it still shows
+   * as that preset; any other saved default is a choice and stays.
    * @param {unknown} stored - Value read from storage.local (may be undefined).
    * @returns {object} A complete, validated settings object.
    */
   function mergeSettings(stored) {
     const src = isObject(stored) ? stored : {};
     const d = DEFAULT_SETTINGS;
-    const sd = isObject(src.defaults) ? src.defaults : {};
+    const storedVersion = Number.isInteger(src.version) ? src.version : 1;
+    const sd = migratePresetDefaults(isObject(src.defaults) ? src.defaults : {}, storedVersion);
     const ss = isObject(src.selectors) ? src.selectors : {};
     const text = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
     const bool = (value, fallback) => (typeof value === "boolean" ? value : fallback);
-    const storedVersion = Number.isInteger(src.version) ? src.version : 1;
     const insertion = storedVersion < 2 && ss.watchInsertion === "first" ? "last" : ss.watchInsertion;
 
     return {
@@ -547,7 +633,7 @@ YTDL.constants = (function () {
         codec: pickEnum(sd.codec, CODECS, d.defaults.codec),
         container: pickEnum(sd.container, CONTAINERS, d.defaults.container),
         audio_format: pickEnum(sd.audio_format, AUDIO_FORMATS, d.defaults.audio_format),
-        audio_bitrate: pickEnum(sd.audio_bitrate, AUDIO_BITRATES, d.defaults.audio_bitrate),
+        audio_bitrate: storedBitrate(sd.audio_bitrate, d.defaults.audio_bitrate),
         max_size_mb: storedMaxSize(sd.max_size_mb),
         ...Object.fromEntries(METADATA.map(({key}) => [key, bool(sd[key], d.defaults[key])])),
       },
@@ -580,6 +666,8 @@ YTDL.constants = (function () {
     CONTAINERS,
     AUDIO_FORMATS,
     AUDIO_BITRATES,
+    BITRATE_SOURCE,
+    bitrateCap,
     MAX_SIZES,
     MAX_SIZE_CUSTOM,
     WATCH_INSERTIONS,
