@@ -313,13 +313,18 @@ const FallbackBitrate = "192"
 // bitrateSteps are the MP3 bitrates CapBitrate rounds a source up to, lowest first.
 var bitrateSteps = []int{96, 128, 160, 192, 256, 320}
 
+// bitrateSlack is how far over a step a source may be and still count as that step. YouTube's
+// 128 kbps AAC reports about 129.5, which would otherwise cap at 160 and inflate the MP3.
+const bitrateSlack = 1.05
+
 // CapBitrate returns the MP3 bitrate, in kbps, to encode at for requested (an AudioBitrates
 // value) given sourceABR, the source audio's bitrate in kbps (0 or less when unknown).
 //
-// The cap is the smallest step of bitrateSteps at or above the source, or 320 above that: a
-// 130 kbps source caps at 160, a 160 one at 160. Encoding above the cap only makes a bigger
-// file with nothing more in it. "source" becomes the cap and a number above it drops to it.
-// With the source unknown, "source" becomes FallbackBitrate and a number stays as asked.
+// The cap is the smallest step of bitrateSteps the source fits under, allowing bitrateSlack
+// over it, or 320 above that: a 129.5 kbps source caps at 128, a 135 one at 160. Encoding
+// above the cap only makes a bigger file with nothing more in it. "source" becomes the cap
+// and a number above it drops to it. With the source unknown, "source" becomes
+// FallbackBitrate and a number stays as asked.
 func CapBitrate(requested string, sourceABR float64) string {
 	if !(sourceABR > 0) {
 		if requested == BitrateSource {
@@ -329,7 +334,7 @@ func CapBitrate(requested string, sourceABR float64) string {
 	}
 	limit := bitrateSteps[len(bitrateSteps)-1]
 	for _, step := range bitrateSteps {
-		if float64(step) >= sourceABR {
+		if float64(step)*bitrateSlack >= sourceABR {
 			limit = step
 			break
 		}
@@ -1161,18 +1166,28 @@ func isAudioOnly(format map[string]any) bool {
 }
 
 // SourceAudioABR returns the highest "abr" (kbps) among the audio-only formats in raw, a
-// video's full yt-dlp JSON, or 0 when none reports one.
+// video's full yt-dlp JSON, or 0 when none reports one. When yt-dlp marks an original-language
+// track (language_preference above 0; dubs get -1), only those count, since a download takes
+// the original and a dub's higher rate would lift the cap for nothing.
 func SourceAudioABR(raw map[string]any) float64 {
-	best := 0.0
+	best, bestOriginal := 0.0, 0.0
 	formats, _ := raw["formats"].([]any)
 	for _, f := range formats {
 		format, ok := f.(map[string]any)
 		if !ok || !isAudioOnly(format) {
 			continue
 		}
-		if abr, ok := asNumber(format["abr"]); ok && abr > best {
-			best = abr
+		abr, ok := asNumber(format["abr"])
+		if !ok {
+			continue
 		}
+		best = math.Max(best, abr)
+		if pref, ok := asNumber(format["language_preference"]); ok && pref > 0 {
+			bestOriginal = math.Max(bestOriginal, abr)
+		}
+	}
+	if bestOriginal > 0 {
+		return bestOriginal
 	}
 	return best
 }

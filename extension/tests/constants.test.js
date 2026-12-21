@@ -347,10 +347,12 @@ test("sendableOptions sends only the chosen kind's fields", () => {
   for (const key of ["quality", "codec", "container", "max_size_mb"]) assert.equal(key in audio, false, key);
 });
 
-test("bitrateCap is the smallest step at or above the source", () => {
-  assert.equal(constants.bitrateCap(130), 160);
+test("bitrateCap is the smallest step the source fits under", () => {
+  assert.equal(constants.bitrateCap(135), 160);
+  assert.equal(constants.bitrateCap(129.5), 128);
   assert.equal(constants.bitrateCap(160), 160);
-  assert.equal(constants.bitrateCap(160.4), 192);
+  assert.equal(constants.bitrateCap(168), 160);
+  assert.equal(constants.bitrateCap(169), 192);
   assert.equal(constants.bitrateCap(256), 256);
   assert.equal(constants.bitrateCap(400), 320);
   assert.equal(constants.bitrateCap(48), 96);

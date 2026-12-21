@@ -663,6 +663,18 @@ func TestSummariseAudioABRUnknown(t *testing.T) {
 	}
 }
 
+// A dub with a higher rate than the original track doesn't lift the source rate.
+func TestSourceAudioABROriginalTrack(t *testing.T) {
+	raw := decodeRaw(t, `{"id": "abcdefghijk", "formats": [
+		{"vcodec": "none", "acodec": "opus", "abr": 145.2, "language_preference": -1},
+		{"vcodec": "none", "acodec": "opus", "abr": 135.1, "language_preference": 10},
+		{"vcodec": "none", "acodec": "mp4a.40.2", "abr": 129.5, "language_preference": 10}
+	]}`)
+	if got := SourceAudioABR(raw); got != 135.1 {
+		t.Fatalf("SourceAudioABR = %v, want 135.1", got)
+	}
+}
+
 func TestBitrateCappable(t *testing.T) {
 	for requested, want := range map[string]bool{BitrateSource: true, "320": true, "128": true, "96": false, "abc": false} {
 		if got := BitrateCappable(requested); got != want {
@@ -677,16 +689,19 @@ func TestCapBitrate(t *testing.T) {
 		source    float64
 		want      string
 	}{
-		{"source", 130, "160"},
+		{"source", 135, "160"},
 		{"source", 160, "160"},
-		{"source", 160.01, "192"},
+		// YouTube's 128 kbps AAC reports a little over 128 and still counts as 128
+		{"source", 129.5, "128"},
+		{"source", 168, "160"},
+		{"source", 169, "192"},
 		{"source", 256, "256"},
 		{"source", 400, "320"},
 		{"source", 48, "96"},
-		{"320", 130, "160"},
-		{"256", 129.5, "160"},
-		{"128", 130, "128"},
-		{"160", 130, "160"},
+		{"320", 135, "160"},
+		{"256", 129.5, "128"},
+		{"128", 135, "128"},
+		{"160", 135, "160"},
 		{"96", 400, "96"},
 		{"320", 400, "320"},
 		// Unknown source: "source" takes the fallback, a number stays as asked

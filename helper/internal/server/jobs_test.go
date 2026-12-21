@@ -1646,7 +1646,7 @@ func mp3Options(bitrate string) core.JobOptions {
 	return opts
 }
 
-// An MP3 at "source" or above the source's audio encodes at the source's step (130 kbps > 160),
+// An MP3 at "source" or above the source's audio encodes at the source's step (135 kbps > 160),
 // and the stream summary and the job's options show that number, never "source"
 func TestMP3BitrateCappedAtSource(t *testing.T) {
 	cases := []struct {
@@ -1666,11 +1666,11 @@ func TestMP3BitrateCappedAtSource(t *testing.T) {
 			opts := []queueOpt{func(cfg *QueueConfig) {
 				cfg.VideoInfo = func(context.Context, string, bool) (map[string]any, time.Time, error) {
 					fetches.Add(1)
-					return audioSourceRaw(130), time.Now(), nil
+					return audioSourceRaw(135), time.Now(), nil
 				}
 			}}
 			if c.cached {
-				opts = append(opts, withCachedInfo(audioSourceRaw(130), time.Now()))
+				opts = append(opts, withCachedInfo(audioSourceRaw(135), time.Now()))
 			}
 			q := makeQueue(t, t.TempDir(), starter, opts...)
 			id := create(t, q, watchURL(videos[0]), mp3Options(c.bitrate))

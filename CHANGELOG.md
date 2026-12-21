@@ -22,8 +22,9 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - **Helper:** An MP3 never goes above the source's bitrate: any higher choice, including one from
-  the one-click button or a playlist, is lowered to the source's step. The popup shows the rate it
-  was encoded at. Needs helper 2.15.0, so the popup asks older helpers to update.
+  the one-click button or a playlist, is lowered to the source's step. A source up to 5% over a
+  step counts as that step, so YouTube's 129.5 kbps AAC gives 128, and dubbed tracks don't count.
+  The popup shows the rate it was encoded at. Needs helper 2.15.0, so the popup asks older helpers to update.
 - **Presets:** Each embeds only what its use needs. Standard adds tags and chapters, Movie saves
   MKV so YouTube's own VP9/AV1 video and Opus sound are kept untouched, and Music is an MP3 at the
   source's rate with tags and cover (it was MP3 320 kbps with chapters). Phone and Video podcast

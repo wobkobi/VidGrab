@@ -107,17 +107,21 @@ YTDL.constants = (function () {
     {value: "128", label: "128 kbps"},
   ];
 
+  // How far over a step a source may be and still count as that step: YouTube's 128 kbps AAC
+  // reports about 129.5, which would otherwise cap at 160. Matches the helper's bitrateSlack.
+  const BITRATE_SLACK = 1.05;
+
   /**
-   * The highest MP3 bitrate worth encoding for a source: the smallest of {@link BITRATE_STEPS} at
-   * or above its bitrate, so a 130 kbps Opus track gets 160 and nothing above. Matches the
-   * helper's CapBitrate.
+   * The highest MP3 bitrate worth encoding for a source: the smallest of {@link BITRATE_STEPS} it
+   * fits under, allowing {@link BITRATE_SLACK} over, so a 129.5 kbps AAC track gets 128 and a 135
+   * kbps Opus one 160. Matches the helper's CapBitrate.
    * @param {unknown} abr - The source's audio bitrate in kbps, from /info's audio_abr.
    * @returns {number} The cap in kbps, or 0 when the source's bitrate is unknown.
    */
   function bitrateCap(abr) {
     const n = Number(abr);
     if (!Number.isFinite(n) || n <= 0) return 0;
-    const above = BITRATE_STEPS.filter((step) => step >= n);
+    const above = BITRATE_STEPS.filter((step) => step * BITRATE_SLACK >= n);
     return above.length ? Math.min(...above) : Math.max(...BITRATE_STEPS);
   }
 
