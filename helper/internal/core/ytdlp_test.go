@@ -663,6 +663,14 @@ func TestSummariseAudioABRUnknown(t *testing.T) {
 	}
 }
 
+func TestBitrateCappable(t *testing.T) {
+	for requested, want := range map[string]bool{BitrateSource: true, "320": true, "128": true, "96": false, "abc": false} {
+		if got := BitrateCappable(requested); got != want {
+			t.Errorf("BitrateCappable(%q) = %v, want %v", requested, got, want)
+		}
+	}
+}
+
 func TestCapBitrate(t *testing.T) {
 	cases := []struct {
 		requested string

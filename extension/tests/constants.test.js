@@ -308,6 +308,35 @@ test("mergeSettings moves an old Standard default to the new one and leaves othe
   assert.equal(covered.embed_thumbnail, true);
 });
 
+test("mergeSettings moves old Movie and Music defaults to the new ones", () => {
+  const none = {embed_tags: false, embed_thumbnail: false, embed_chapters: false, embed_subs: false, embed_dubs: false};
+  const oldMovie = {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0, embed_tags: true, embed_thumbnail: true, embed_chapters: true, embed_subs: true, embed_dubs: true};
+  const movie = constants.mergeSettings({version: 3, defaults: oldMovie}).defaults;
+  assert.equal(movie.container, "mkv");
+  assert.equal(constants.presetMatch(movie), "movie");
+  // One box off is a choice of its own, so it stays MP4
+  assert.equal(constants.mergeSettings({version: 3, defaults: {...oldMovie, embed_dubs: false}}).defaults.container, "mp4");
+  const oldMusic = {kind: "audio", audio_format: "mp3", audio_bitrate: "320", ...none, embed_tags: true, embed_thumbnail: true, embed_chapters: true};
+  const music = constants.mergeSettings({version: 3, defaults: oldMusic}).defaults;
+  assert.equal(music.audio_bitrate, "source");
+  assert.equal(music.embed_chapters, false);
+  assert.equal(constants.presetMatch(music), "music");
+  assert.equal(constants.mergeSettings({version: 3, defaults: {...oldMusic, audio_bitrate: "192"}}).defaults.audio_bitrate, "192");
+  // Old Phone is left as it was and shows as Custom
+  const oldPhone = {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0, ...none, embed_tags: true, embed_thumbnail: true};
+  assert.equal(constants.presetMatch(constants.mergeSettings({version: 3, defaults: oldPhone}).defaults), constants.PRESET_CUSTOM);
+});
+
+test("sendableOptions sends only the chosen kind's fields", () => {
+  const all = {kind: "video", quality: "1080", codec: "h264", container: "mp4", audio_format: "mp3", audio_bitrate: "source", max_size_mb: 0};
+  const video = constants.sendableOptions(all);
+  assert.equal(video.quality, "1080");
+  assert.equal("audio_bitrate" in video || "audio_format" in video, false);
+  const audio = constants.sendableOptions({...all, kind: "audio"});
+  assert.equal(audio.audio_bitrate, "source");
+  for (const key of ["quality", "codec", "container", "max_size_mb"]) assert.equal(key in audio, false, key);
+});
+
 test("bitrateCap is the smallest step at or above the source", () => {
   assert.equal(constants.bitrateCap(130), 160);
   assert.equal(constants.bitrateCap(160), 160);

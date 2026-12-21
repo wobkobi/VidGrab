@@ -721,7 +721,9 @@ function updateGroup(block, entry) {
   const active = jobs.filter((job) => constants.ACTIVE_STATUSES.includes(job.status));
   const waiting = jobs.filter((job) => job.status === "waiting");
   const running = jobs.some((job) => job.status === "downloading" || job.status === "processing");
-  const tags = new Set(jobs.map((job) => formatTag(job.options)));
+  let tags = new Set(jobs.map((job) => formatTag(job.options)));
+  // An MP3 list's rate differs per video once each resolves "source", so it shows as plain MP3
+  if (tags.size > 1 && [...tags].every((tag) => tag.startsWith("MP3 "))) tags = new Set(["MP3"]);
 
   block.title.textContent = entry.title;
   block.title.title = entry.title;

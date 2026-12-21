@@ -10,6 +10,9 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
+// Qualities are the add-on's usual quality steps, every one of which ValidQuality must accept.
+var Qualities = []string{"best", "4320", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
+
 // The expected details pin the exact 400 "Invalid request" text the add-on shows for each body.
 func TestDecodeJobRequestErrors(t *testing.T) {
 	cases := []struct{ body, detail string }{

@@ -347,7 +347,9 @@ YTDL.constants = (function () {
   /**
    * The options as they go to the helper: a metadata choice the download can't carry (a max
    * size, a clip, an audio file) goes as off, so the job's details list only what is embedded,
-   * and a video max size always saves MP4.
+   * and a video max size always saves MP4. Only the chosen kind's fields go (the helper fills
+   * the rest with its defaults), so a video job never carries an MP3 bitrate an older helper
+   * would reject.
    * @param {object} options - Job options or settings defaults.
    * @returns {object} A fresh options object.
    */
@@ -355,6 +357,8 @@ YTDL.constants = (function () {
     const sent = {...(options || {})};
     for (const {key} of METADATA) sent[key] = sent[key] === true && !metadataBlocked(key, sent);
     if (sent.kind === "video" && Number(sent.max_size_mb) > 0) sent.container = "mp4";
+    const otherKind = sent.kind === "audio" ? ["quality", "codec", "container", "max_size_mb"] : ["audio_format", "audio_bitrate"];
+    for (const key of otherKind) delete sent[key];
     return sent;
   }
 
@@ -542,18 +546,32 @@ YTDL.constants = (function () {
     return Math.min(LIMITS.max_size_mb.max, n);
   }
 
+  // Presets as they were before version 4, for migratePresetDefaults: the fields each set and
+  // the embeds it ticked, each moved onto that preset's version 4 form
+  const OLD_PRESETS = [
+    {fields: {kind: "video", quality: "best", codec: "any", container: "mp4"}, embeds: [], to: "standard"},
+    {fields: {kind: "video", quality: "best", codec: "any", container: "mp4"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs", "embed_dubs"], to: "movie"},
+    {fields: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"], to: "music"},
+  ];
+
   /**
-   * Move saved defaults from before version 4 that were exactly the old Standard (best, any
-   * codec, MP4, no max size, no embeds) onto the new Standard, which adds tags and chapters.
+   * Move saved defaults from before version 4 that were exactly an old Standard, Movie or Music
+   * onto that preset's new form: whoever picked a preset follows what it now means. A video one
+   * also needs no max size. Anything else, and anything saved from version 4 on, is a choice and
+   * stays.
    * @param {object} defaults - The stored defaults.
    * @param {number} storedVersion - The stored settings version.
-   * @returns {object} The defaults, with tags and chapters on when they were the old Standard.
+   * @returns {object} The defaults, moved onto the new preset when they were an old one.
    */
-  function withNewStandard(defaults, storedVersion) {
+  function migratePresetDefaults(defaults, storedVersion) {
     if (storedVersion >= 4) return defaults;
     const d = defaults;
-    const oldStandard = d.kind === "video" && d.quality === "best" && d.codec === "any" && d.container === "mp4" && !(Number(d.max_size_mb) > 0) && METADATA.every(({key}) => d[key] !== true);
-    return oldStandard ? {...d, embed_tags: true, embed_chapters: true} : defaults;
+    const old = OLD_PRESETS.find(({fields, embeds}) => {
+      if (!Object.entries(fields).every(([key, value]) => d[key] === value)) return false;
+      if (fields.kind === "video" && Number(d.max_size_mb) > 0) return false;
+      return METADATA.every(({key}) => (d[key] === true) === embeds.includes(key));
+    });
+    return old ? {...d, ...presetOptions(old.to)} : defaults;
   }
 
   /**
@@ -569,9 +587,9 @@ YTDL.constants = (function () {
    * Version 3 adds the file settings (file_exists, number_prefix, download_dir). Older settings
    * have none, so they take the defaults and need no other change.
    *
-   * Version 4 adds tags and chapters to Standard. A default saved before then that was exactly
-   * the old Standard (best, any codec, MP4, no max size, nothing embedded) moves to the new one,
-   * so it still shows as Standard; any other saved default is a choice and stays.
+   * Version 4 reworks the presets. A default saved before then that was exactly the old
+   * Standard, Movie or Music moves to its new form (see migratePresetDefaults), so it still shows
+   * as that preset; any other saved default is a choice and stays.
    * @param {unknown} stored - Value read from storage.local (may be undefined).
    * @returns {object} A complete, validated settings object.
    */
@@ -579,7 +597,7 @@ YTDL.constants = (function () {
     const src = isObject(stored) ? stored : {};
     const d = DEFAULT_SETTINGS;
     const storedVersion = Number.isInteger(src.version) ? src.version : 1;
-    const sd = withNewStandard(isObject(src.defaults) ? src.defaults : {}, storedVersion);
+    const sd = migratePresetDefaults(isObject(src.defaults) ? src.defaults : {}, storedVersion);
     const ss = isObject(src.selectors) ? src.selectors : {};
     const text = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
     const bool = (value, fallback) => (typeof value === "boolean" ? value : fallback);

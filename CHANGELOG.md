@@ -29,7 +29,11 @@ All notable changes to this project are documented here. The format follows
   source's rate with tags and cover (it was MP3 320 kbps with chapters). Phone and Video podcast
   are gone; a default that matched one now shows as Custom and downloads the same way.
 - **Options:** The default download embeds tags and chapters and uses Match source for MP3. A
-  saved default that was the old Standard moves to the new one.
+  saved default that was the old Standard, Movie or Music moves to the new one.
+- **Panel:** A choice above what the video has shows its closest entry marked (closest here) and
+  is kept for other videos. Quality and Bitrate say (loading) until the video's details arrive.
+- **Downloads:** A video download sends only video options, so older helpers keep downloading video
+  until they are updated.
 
 ## [2.14.2] - 2026-12-19
 

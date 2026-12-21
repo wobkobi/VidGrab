@@ -108,6 +108,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     const container = selectField("Container", "container");
     ui.quality = quality.select;
     ui.codec = codec.select;
+    // Shown while a single video's details load, since Quality and Bitrate then narrow to it
+    ui.qualityLoading = el("span", { className: "yt-dl-muted", text: " (loading)", hidden: true });
+    quality.field.querySelector("label").append(ui.qualityLoading);
     ui.container = container.select;
     const maxSize = selectField("Max size", "max_size");
     const sizeErrorId = `yt-dl-size-error-${++idCounter}`;
@@ -153,6 +156,8 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
     const bitrate = selectField("Bitrate", "audio_bitrate");
     ui.audioFormat = audioFormat.select;
     ui.bitrate = bitrate.select;
+    ui.bitrateLoading = el("span", { className: "yt-dl-muted", text: " (loading)", hidden: true });
+    bitrate.field.querySelector("label").append(ui.bitrateLoading);
     ui.bitrateHint = el("p", { className: "yt-dl-hint", hidden: true, text: "M4A keeps the original audio, so bitrate does not apply." });
     ui.audioSection = el("div", { className: "yt-dl-section", hidden: true }, [
       audioFormat.field,
@@ -327,8 +332,10 @@ ${detail}`);
     const steps = QUALITIES.filter((s) => s.value !== "best").map((s) => Number(s.value));
     const heights = info.qualities.map((q) => Number(q.height)).filter((h) => Number.isInteger(h) && h > 0);
     const taken = new Set(heights.filter((h) => steps.includes(h)));
+    // Tallest first before steps are handed out, so a 1076p row takes 1080 ahead of a 1072p one
     return info.qualities
       .filter((q) => Number.isInteger(Number(q.height)) && Number(q.height) > 0)
+      .sort((a, b) => Number(b.height) - Number(a.height))
       .map((q) => {
         const height = Number(q.height);
         let value = height;
@@ -343,8 +350,7 @@ ${detail}`);
         return { value: String(value), height, q };
       })
       // The helper takes heights from 144 to 4320 only
-      .filter((row) => Number(row.value) >= 144 && Number(row.value) <= 4320)
-      .sort((a, b) => b.height - a.height);
+      .filter((row) => Number(row.value) >= 144 && Number(row.value) <= 4320);
   }
 
   /**
@@ -396,7 +402,7 @@ ${detail}`);
 
   /**
    * MP3 bitrate options, none above what the video's own sound supports when /info says it.
-   * The top one notes that it is the source's rate, and "Match source" names the rate it gives.
+   * "Match source" names the rate it gives.
    * @returns {Array<{value: string, label: string}>} Select options.
    */
   function bitrateOptions() {
@@ -404,8 +410,20 @@ ${detail}`);
     if (!cap) return AUDIO_BITRATES.map((b) => ({ value: b.value, label: b.label }));
     return AUDIO_BITRATES.filter((b) => b.value === BITRATE_SOURCE || Number(b.value) <= cap).map((b) => {
       if (b.value === BITRATE_SOURCE) return { value: b.value, label: `${b.label} (${cap} kbps)` };
-      return { value: b.value, label: Number(b.value) === cap ? `${b.label} (source)` : b.label };
+      return { value: b.value, label: b.label };
     });
+  }
+
+  /**
+   * Mark the option a select shows in place of a choice this video doesn't have (a saved 2160p
+   * on a 1080p video, 320 kbps over a 160 kbps source). The choice itself is kept, so the
+   * download still asks for it and Save as default doesn't narrow it.
+   * @param {HTMLSelectElement} select - Quality or bitrate select, already filled.
+   * @param {string} chosen - The choice in state.options.
+   */
+  function markStandIn(select, chosen) {
+    const shown = select.selectedOptions[0];
+    if (shown && shown.value !== chosen) shown.textContent += " (closest here)";
   }
 
   /**
@@ -457,6 +475,7 @@ ${detail}`);
     const qualities = qualityOptions();
     fillSelect(ui.quality, qualities, closestQuality(qualities, options.quality));
     if (!allowed({ ...options, kind: "video" })) options.quality = ui.quality.value;
+    markStandIn(ui.quality, options.quality);
     // With a max size the codec is the one the file is converted to (or picked in), so only
     // H.264 and AV1 make sense; the plain preference comes back when the size is turned off
     fillSelect(ui.codec, sized ? SIZED_CODECS : codecOptions(), sized && options.codec !== "av1" ? "any" : options.codec);
@@ -477,6 +496,10 @@ ${detail}`);
     const bitrates = bitrateOptions();
     const bitrateShown = bitrates.some((b) => b.value === options.audio_bitrate) ? options.audio_bitrate : bitrates[bitrates.length > 1 ? 1 : 0].value;
     fillSelect(ui.bitrate, bitrates, bitrateShown);
+    markStandIn(ui.bitrate, options.audio_bitrate);
+    const loading = Boolean(state.infoLoading) && state.mode === "video";
+    ui.qualityLoading.hidden = !loading;
+    ui.bitrateLoading.hidden = !loading;
     const lossless = options.audio_format !== "mp3";
     ui.bitrate.disabled = lossless;
     ui.bitrateHint.hidden = !lossless;
@@ -720,6 +743,7 @@ ${detail}`);
   async function loadInfo() {
     const token = state.token;
     state.info = null;
+    state.infoLoading = true;
     state.ui.loading.textContent = "Loading...";
     state.ui.loading.hidden = false;
     render();
@@ -731,6 +755,7 @@ ${detail}`);
     ]);
     if (!state || state.token !== token) return;
     state.ui.loading.hidden = true;
+    state.infoLoading = false;
 
     if (healthRes.ok && healthRes.data && healthRes.data.health) {
       state.ffmpeg = Boolean(healthRes.data.health.ffmpeg);

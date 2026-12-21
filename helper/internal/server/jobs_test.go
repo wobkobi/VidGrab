@@ -1694,7 +1694,8 @@ func TestMP3BitrateCappedAtSource(t *testing.T) {
 }
 
 // Without details the job fetches them; when that fails "source" encodes at the fallback and a
-// number asked for is used as given, each with a warning naming the rate
+// number asked for is used as given, each with a warning naming the rate, except at the lowest
+// step, which no source could have lowered
 func TestMP3BitrateWithoutDetails(t *testing.T) {
 	starter := &fakeStarter{factory: func() *fakeProc { return newFakeProc(nil, 0, false) }}
 	var fetches atomic.Int32
@@ -1722,6 +1723,12 @@ func TestMP3BitrateWithoutDetails(t *testing.T) {
 	}
 	if view := snapshot(t, q, set); view.Options.AudioBitrate != "320" || !strings.Contains(view.Warning, "320 kbps") {
 		t.Fatalf("view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
+	}
+
+	low := create(t, q, watchURL(videos[2]), mp3Options("96"))
+	waitFor(t, func() bool { return status(t, q, low) == "complete" })
+	if view := snapshot(t, q, low); view.Options.AudioBitrate != "96" || view.Warning != "" {
+		t.Fatalf("lowest step: view bitrate %q warning %q", view.Options.AudioBitrate, view.Warning)
 	}
 }
 

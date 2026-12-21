@@ -24,7 +24,7 @@ const MaxProgressiveHeight = 720
 var intStringRe = regexp.MustCompile(`^[+-]?[0-9]+(\.0*)?$`)
 
 // The video heights a quality option may ask for besides "best": the add-on sends whatever
-// heights /info reported, so any whole number in this range is accepted, not only Qualities.
+// heights /info reported, so any whole number in this range is accepted, not only the usual steps.
 const (
 	MinQualityHeight = 144
 	MaxQualityHeight = 4320
@@ -37,11 +37,9 @@ const BitrateSource = "source"
 // qualityMessage is the error for a quality that is neither "best" nor a height in range.
 var qualityMessage = fmt.Sprintf("Input should be 'best' or a whole number from %d to %d", MinQualityHeight, MaxQualityHeight)
 
-// Enum values, in the order error messages list them. Qualities are the usual heights, kept
-// for tests; ValidQuality decides what a request may send.
+// Enum values, in the order error messages list them. ValidQuality decides what a quality may be.
 var (
 	Kinds         = []string{"video", "audio"}
-	Qualities     = []string{"best", "4320", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
 	Codecs        = []string{"any", "h264", "vp9", "av1"}
 	Containers    = []string{"mp4", "mkv"}
 	AudioFormats  = []string{"mp3", "m4a"}

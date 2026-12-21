@@ -1706,7 +1706,7 @@ func (q *JobQueue) cachedInfo(j *job, cookies bool) *videoJSON {
 // fetchDetails fetches the video info a run needs when none was loaded (a dubbed download's
 // audio tracks, an MP3's source bitrate), or returns nil when it can't, so the job takes its
 // fallback. Unless the run was stopped, a failure is logged as "could not <purpose> <id>" and
-// warning is shown on the job. Like runSized, the fetch gets its own context that a pause,
+// warning, when not empty, is shown on the job. Like runSized, the fetch gets its own context that a pause,
 // cancel or shutdown ends at once (see runInfo).
 func (q *JobQueue) fetchDetails(j *job, runID int, cookies bool, purpose, warning string) *videoJSON {
 	if q.videoInfo == nil {
@@ -1716,7 +1716,9 @@ func (q *JobQueue) fetchDetails(j *job, runID int, cookies bool, purpose, warnin
 	if err != nil {
 		if !q.stopped(j, runID) {
 			log.Printf("jobs: could not %s %s: %v", purpose, j.videoID, err)
-			q.warn(j, runID, warning)
+			if warning != "" {
+				q.warn(j, runID, warning)
+			}
 		}
 		return nil
 	}
@@ -1733,9 +1735,10 @@ func (q *JobQueue) fetchDetails(j *job, runID int, cookies bool, purpose, warnin
 func (q *JobQueue) resolveBitrate(j *job, runID int, cookies bool, info *videoJSON) (string, *videoJSON) {
 	requested := j.options.AudioBitrate
 	if info == nil {
-		warning := "Couldn't read the source's audio bitrate, so the MP3 was encoded at " + requested + " kbps"
-		if requested == core.BitrateSource {
-			warning = "Couldn't read the source's audio bitrate, so the MP3 was encoded at " + core.FallbackBitrate + " kbps"
+		// Only worth a warning when the source's rate could have lowered the request
+		warning := ""
+		if core.BitrateCappable(requested) {
+			warning = "Couldn't read the source's audio bitrate, so the MP3 was encoded at " + core.CapBitrate(requested, 0) + " kbps"
 		}
 		info = q.fetchDetails(j, runID, cookies, "read the source audio bitrate of", warning)
 	}

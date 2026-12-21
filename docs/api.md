@@ -16,7 +16,7 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | Method and path | Body or query | Response |
 |---|---|---|
 | `GET /health` | `?nonce=` (optional) | `{status, version, ffmpeg, yt_dlp_version, yt_dlp_latest, update_available, concurrency, fragments, cookies, auto_update, tools: {state, step, percent, error, detail?}, setup_retry, remove_job, file_handling, pick_folder}`, plus `proof` when a nonce is sent. `setup_retry` is `true` on helpers that have `POST /setup`, `remove_job` on helpers that have `DELETE /jobs/{id}`, `file_handling` on helpers that take the `file_exists`, `number_prefix` and `download_dir` options and `POST /jobs/{id}/resolve`, and `pick_folder` on helpers that have `POST /pick-folder` |
-| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], entry_count, entries, extras}`. A video's `extras` is `{subtitles, dubs, chapters}`: subtitle language names, the audio language codes `embed_dubs` would keep (original first, empty without a recorded dub) and the chapter count; a playlist has none. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
+| `GET /info` | `?url=` | `{kind, id, title, uploader, duration, qualities: [{height, codecs, filesize_est}], audio_abr?, entry_count, entries, extras}`. `audio_abr` is the best audio-only stream's bitrate in kbps, left out when none reports one and for a playlist. A video's `extras` is `{subtitles, dubs, chapters}`: subtitle language names, the audio language codes `embed_dubs` would keep (original first, empty without a recorded dub) and the chapter count; a playlist has none. 400 bad URL, 502 yt-dlp failure, 503 during setup, 504 after 20s plus 40 ms per `list_limit` entry for a playlist. Lists stop at `list_limit` entries, with `entry_count` null past it |
 | `POST /jobs` | `{url, options: {kind, quality, codec, container, audio_format, audio_bitrate, max_size_mb, clip_start, clip_end, embed_*, file_exists, number_prefix, download_dir}, items?}` | 202 `{jobs: [Job]}`, plus `capped` (videos queued) and `next` (list position the rest start at) when the selection was over `group_limit`. 400 bad URL or items, or a clip on a playlist, 422 needs ffmpeg, 503 during setup |
 | `GET /jobs` | | `{jobs: [Job]}` |
 | `POST /jobs/{id}/{action}` | action: `pause`, `resume`, `cancel`, `retry`, `open`, `reveal` | `{job: Job}`. 404 unknown id, 409 invalid transition or file missing. A `waiting` job can be cancelled but not paused |
@@ -34,11 +34,11 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 | Option | Values |
 |---|---|
 | `kind` | `video` or `audio` |
-| `quality` | `best`, `2160`, `1440`, `1080`, `720`, `480` or `360` |
+| `quality` | `best` or a whole height from 144 to 4320 (the shorter side of the frame, as `/info` reports it). A maximum: the tallest stream at or below it downloads |
 | `codec` | `any`, `h264`, `vp9` or `av1`. With `max_size_mb`, `av1` converts to AV1 and every other value to H.264 |
 | `container` | `mp4` or `mkv` |
 | `audio_format` | `mp3` or `m4a` |
-| `audio_bitrate` | `320`, `192` or `128` |
+| `audio_bitrate` | `source`, `320`, `256`, `192`, `160`, `128` or `96` (the default is `source`). MP3 only. The source's cap is the smallest of 96, 128, 160, 192, 256 and 320 at or above its `audio_abr` (320 above that): `source` encodes at the cap and a higher number is lowered to it. A job without loaded details reads them first; when that fails `source` encodes at 192 and a number as given |
 | `max_size_mb` | `0` (off, the default) or 1 to 4000. Video only; forces MP4 and needs ffmpeg (422 without it) |
 | `clip_start`, `clip_end` | Whole seconds, 0 to 360000, both 0 by default. `clip_end` 0 means the end of the video, otherwise it must be after `clip_start`. Needs ffmpeg; single videos only |
 | `embed_tags`, `embed_thumbnail`, `embed_chapters`, `embed_subs`, `embed_dubs` | Booleans, all `false` by default. Need ffmpeg and are skipped without it. `embed_dubs` keeps every human-dubbed language as its own audio track, original first (AI dubs are left out). A max size skips the thumbnail, subtitles and dubs, a clip skips chapters and subtitles, and audio skips subtitles and dubs. With ffmpeg every file except an MKV video gets a stream summary in its comment tag whatever these say |
@@ -54,7 +54,8 @@ The helper listens on `127.0.0.1` only, on a port picked at random (20000 to 327
 `{id, group_id, group_title, url, title, channel, kind, status, stage, percent, speed, eta, filename, filepath, error, detail, options, created_at, format, converted, embedded, warning?, existing?, skipped?, details?}`.
 
 - `error` is a short message saying what to do for common failures (a sign-in or age check, a private or members-only video, Firefox's cookies locked, the download folder not writable), otherwise yt-dlp's own error line. `detail` keeps the raw output.
-- `warning` is only present when the download took a fallback instead of failing: it kept one audio track because the dubs could not be listed, the MP4's sound could not be converted to AAC, the existing file could not or may not be replaced (it failed, it wasn't VidGrab's, its name changed after the decision, or it became another video's), or `download_dir` could not be used. A skipped job's is `Already downloaded`.
+- `warning` is only present when the download took a fallback instead of failing: it kept one audio track because the dubs could not be listed, an MP3's source bitrate could not be read (only when that could have lowered it), the MP4's sound could not be converted to AAC, the existing file could not or may not be replaced (it failed, it wasn't VidGrab's, its name changed after the decision, or it became another video's), or `download_dir` could not be used. A skipped job's is `Already downloaded`.
+- `options.audio_bitrate` is the rate an MP3 run encoded at (`source` and capped numbers resolved); a queued job that hasn't run yet shows what was asked for.
 - `existing` is the full path of the file already there, only while the job is `waiting`.
 - `details` is only present on a `queued` job whose details are read ahead of its download: `reading`, then `ready` once they are held.
 - `skipped` is `true` on a `complete` job that downloaded nothing because its file existed (`file_exists` `skip`, or the `skip` decision); `filepath` is that file.

@@ -340,6 +340,16 @@ func CapBitrate(requested string, sourceABR float64) string {
 	return strconv.Itoa(limit)
 }
 
+// BitrateCappable reports whether CapBitrate could lower requested for some source: "source"
+// or any number above the lowest step. A request at the lowest step is never capped.
+func BitrateCappable(requested string) bool {
+	if requested == BitrateSource {
+		return true
+	}
+	kbps, err := strconv.Atoi(requested)
+	return err == nil && kbps > bitrateSteps[0]
+}
+
 // mp3Bitrate is opts' MP3 bitrate for yt-dlp. The job resolves "source" first (CapBitrate);
 // one left unresolved encodes at FallbackBitrate rather than reaching --audio-quality.
 func mp3Bitrate(opts JobOptions) string {

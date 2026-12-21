@@ -47,10 +47,10 @@ The **Preset**, beside the Video and Audio tabs in the panel, sets the whole dow
 | **Standard** | Video, best quality, any codec, MP4 | Tags, chapters |
 | **Movie** | Video, best quality, any codec, MKV (YouTube's own streams, untouched) | Tags, thumbnail, chapters, subtitles, dubbed audio |
 | **Music** | Audio, MP3 at the source's rate | Tags, thumbnail |
-| **Podcast** | Audio, MP3 128 kbps (lower if the source is) | Tags, thumbnail, chapters |
+| **Podcast** | Audio, MP3 128 kbps (96 when the source is lower) | Tags, thumbnail, chapters |
 | **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
 
-**Quality** lists every height the video has, such as 4320p (8K), 1072p for a widescreen film or 144p. **Bitrate** for MP3 stops at the step just above the video's own sound, usually 160 kbps on YouTube, since a higher one makes a bigger file that sounds no better. **Match source** picks that step for each video, and the helper lowers any higher saved choice to it.
+**Quality** lists every height the video has, such as 4320p (8K), 1072p for a widescreen film or 144p. **Bitrate** for MP3 stops at the step just above the video's own sound, usually 160 kbps on YouTube, since a higher one makes a bigger file that sounds no better. **Match source** picks that step for each video, and the helper lowers any higher saved choice to it. When your choice is above what the video has, the list shows the closest entry marked *(closest here)* and keeps your choice for other videos. Both lists say *(loading)* until the video's details arrive; Download works meanwhile and gives the same file.
 
 Changing anything by hand switches it to **Custom**. Standard is what a fresh install downloads; pick another as your default in [Options](options.md) or with **Save as default**.
 
