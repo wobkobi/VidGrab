@@ -11,9 +11,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const { NEEDS_FFMPEG, HELPER_MISSING, maxSizeChoice, maxSizeValue } = YTDL.constants;
   const { METADATA, DOWNLOAD_PRESETS, PRESET_CUSTOM, presetOptions, presetMatch, presetSummary, metadataBlocked, sendableOptions } = YTDL.constants;
   const format = YTDL.format;
-  // The tallest step offered when the video's details failed to load: nearly every video
-  // reaches it, and Best still downloads a taller one
-  const FAILED_MAX_HEIGHT = 1080;
+  // The tallest step offered until the video's details say which heights it has: nearly every
+  // video reaches it, and Best still downloads a taller one
+  const UNKNOWN_MAX_HEIGHT = 1080;
   const el = content.el;
 
   const VIEWPORT_MARGIN = 8;
@@ -367,9 +367,9 @@ ${detail}`);
   }
 
   /**
-   * Quality options for the select: Best plus every height /info reports. While details load,
-   * every standard step; when they failed, the steps up to 1080p, since nothing says the video
-   * goes higher and Best still takes whatever it has.
+   * Quality options for the select: Best plus every height /info reports. While details load or
+   * when they failed, the standard steps up to 1080p, since nothing says the video goes higher
+   * and Best still takes whatever it has.
    * @returns {Array<{value: string, label: string, disabled: boolean}>} Select options.
    */
   function qualityOptions() {
@@ -383,7 +383,7 @@ ${detail}`);
         }),
       );
     } else {
-      const steps = state.infoFailed ? QUALITIES.filter((s) => s.value === "best" || Number(s.value) <= FAILED_MAX_HEIGHT) : QUALITIES;
+      const steps = QUALITIES.filter((s) => s.value === "best" || Number(s.value) <= UNKNOWN_MAX_HEIGHT);
       list = steps.map((s) => ({ value: s.value, label: s.label }));
     }
     return list.map((opt) => ({ ...opt, disabled: !allowed({ ...state.options, kind: "video", quality: opt.value }) }));
@@ -762,7 +762,6 @@ ${detail}`);
   async function loadInfo() {
     const token = state.token;
     state.info = null;
-    state.infoFailed = false;
     state.infoLoading = true;
     state.ui.loading.textContent = "Loading...";
     state.ui.loading.hidden = false;
@@ -793,7 +792,6 @@ ${detail}`);
       // the raw one stays on hover
       const raw = infoRes.error || "Could not load details";
       setStatus(down ? "Backend not running. Download will try to start it." : infoErrorText(raw), "error", infoRes.detail || raw);
-      state.infoFailed = true;
     }
     render();
   }

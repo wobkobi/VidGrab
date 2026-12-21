@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format follows
 
 - **Panel:** When the video's details can't be read, the panel says what to do, such as
   turning on Use Firefox cookies for YouTube's bot check, instead of yt-dlp's full error (still
-  shown on hover). Quality then lists up to 1080p instead of every height up to 8K.
+  shown on hover). Quality lists up to 1080p while the details load or when they fail, instead
+  of every height up to 8K.
 
 ## [2.15.0] - 2026-12-21
 
