@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
 - **Helper:** The setup file carries its version, such as `VidGrab-2.15.1-setup-x64.exe`, so
   downloads of different versions are told apart. It still installs as the same helper.
 
+### Fixed
+
+- **Panel:** When the video's details can't be read, the panel says what to do, such as
+  turning on Use Firefox cookies for YouTube's bot check, instead of yt-dlp's full error (still
+  shown on hover). Quality then lists up to 1080p instead of every height up to 8K.
+
 ## [2.15.0] - 2026-12-21
 
 ### Added

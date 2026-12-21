@@ -11,6 +11,9 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const { NEEDS_FFMPEG, HELPER_MISSING, maxSizeChoice, maxSizeValue } = YTDL.constants;
   const { METADATA, DOWNLOAD_PRESETS, PRESET_CUSTOM, presetOptions, presetMatch, presetSummary, metadataBlocked, sendableOptions } = YTDL.constants;
   const format = YTDL.format;
+  // The tallest step offered when the video's details failed to load: nearly every video
+  // reaches it, and Best still downloads a taller one
+  const FAILED_MAX_HEIGHT = 1080;
   const el = content.el;
 
   const VIEWPORT_MARGIN = 8;
@@ -364,8 +367,9 @@ ${detail}`);
   }
 
   /**
-   * Quality options for the select: Best plus every height /info reports, otherwise every
-   * standard step.
+   * Quality options for the select: Best plus every height /info reports. While details load,
+   * every standard step; when they failed, the steps up to 1080p, since nothing says the video
+   * goes higher and Best still takes whatever it has.
    * @returns {Array<{value: string, label: string, disabled: boolean}>} Select options.
    */
   function qualityOptions() {
@@ -379,7 +383,8 @@ ${detail}`);
         }),
       );
     } else {
-      list = QUALITIES.map((s) => ({ value: s.value, label: s.label }));
+      const steps = state.infoFailed ? QUALITIES.filter((s) => s.value === "best" || Number(s.value) <= FAILED_MAX_HEIGHT) : QUALITIES;
+      list = steps.map((s) => ({ value: s.value, label: s.label }));
     }
     return list.map((opt) => ({ ...opt, disabled: !allowed({ ...state.options, kind: "video", quality: opt.value }) }));
   }
@@ -740,9 +745,24 @@ ${detail}`);
   /**
    * Fetch /info and backend health for the open panel, ignoring results from an older open.
    */
+  /**
+   * The panel's message for a failed details read. Reading details picks no format, so yt-dlp's
+   * "Requested format is not available" there means YouTube offered nothing usable, unlike in
+   * a download, where it can mean the chosen format doesn't exist.
+   * @param {string} raw - The helper's error text.
+   * @returns {string} A short message saying what to do.
+   */
+  function infoErrorText(raw) {
+    if (/requested format is not available/i.test(raw)) {
+      return "YouTube offered nothing to download: click Update in the popup, or turn on Use Firefox cookies";
+    }
+    return format.plainError(raw);
+  }
+
   async function loadInfo() {
     const token = state.token;
     state.info = null;
+    state.infoFailed = false;
     state.infoLoading = true;
     state.ui.loading.textContent = "Loading...";
     state.ui.loading.hidden = false;
@@ -769,7 +789,11 @@ ${detail}`);
       setStatus(content.helperMissingText(infoRes), "error");
     } else {
       const down = healthRes.ok && healthRes.data && healthRes.data.reachable === false;
-      setStatus(down ? "Backend not running. Download will try to start it." : infoRes.error || "Could not load details", "error", infoRes.detail);
+      // yt-dlp's own text runs to several lines with FAQ links, so the reworded one shows and
+      // the raw one stays on hover
+      const raw = infoRes.error || "Could not load details";
+      setStatus(down ? "Backend not running. Download will try to start it." : infoErrorText(raw), "error", infoRes.detail || raw);
+      state.infoFailed = true;
     }
     render();
   }

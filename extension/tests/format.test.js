@@ -195,3 +195,12 @@ test("bitrate and channels format stream details", () => {
   assert.equal(format.channels(3), "3 channels");
   assert.equal(format.channels(0), "");
 });
+
+test("plainError rewords known yt-dlp failures and keeps the rest", () => {
+  assert.equal(
+    format.plainError("Sign in to confirm you’re not a bot. This helps protect our community. Use --cookies-from-browser"),
+    "YouTube wants a sign-in: turn on Use Firefox cookies in the add-on's settings",
+  );
+  assert.equal(format.plainError("Sign in to confirm your age"), "Age-restricted: turn on Use Firefox cookies in the add-on's settings");
+  assert.equal(format.plainError("Requested format is not available"), "Requested format is not available");
+});
