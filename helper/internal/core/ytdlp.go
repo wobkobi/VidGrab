@@ -307,8 +307,10 @@ func summaryTemplate(opts JobOptions) string {
 	return "M4A, %(abr|?).0f kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
 }
 
-// FallbackBitrate is the MP3 bitrate "source" encodes at when the source's own is unknown.
-const FallbackBitrate = "192"
+// FallbackBitrate is the MP3 bitrate "source" encodes at when the source's own is unknown: the
+// highest cap a regular YouTube track reaches (its Opus tops out around 150 kbps), so the file
+// is never bigger than Match source would have made it on such a video.
+const FallbackBitrate = "160"
 
 // bitrateSteps are the MP3 bitrates CapBitrate rounds a source up to, lowest first.
 var bitrateSteps = []int{96, 128, 160, 192, 256, 320}
@@ -485,6 +487,10 @@ func CommonFlags(cookies bool, tools Tools) []string {
 	return flags
 }
 
+// m4aAudio selects the sound an M4A download keeps: the best AAC track (YouTube's 128 kbps 140,
+// or 256 kbps 141 with Premium), else any m4a track.
+const m4aAudio = "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]"
+
 // BuildArgs builds the full yt-dlp command line for one download, starting with tools.YtDlp and
 // ending with "--" and the URL.
 //
@@ -507,10 +513,12 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 		case opts.AudioFormat == "mp3":
 			args = append(args, "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", mp3Bitrate(opts)+"K")
 		case ffmpeg:
-			// No --audio-quality here: a quality setting would force a re-encode of m4a sources
-			args = append(args, "-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a")
+			// No --audio-quality here: a quality setting would force a re-encode of m4a sources.
+			// AAC first: YouTube also ships 5.1 AC-3 and E-AC-3 as m4a, which music players
+			// mostly can't play
+			args = append(args, "-f", m4aAudio+"/ba/b", "-x", "--audio-format", "m4a")
 		default:
-			args = append(args, "-f", "ba[ext=m4a]")
+			args = append(args, "-f", m4aAudio)
 		}
 	} else {
 		sortKeys := []string{"res"}
@@ -1165,29 +1173,36 @@ func isAudioOnly(format map[string]any) bool {
 	return format["vcodec"] == "none" && !isNoneCodec(format["acodec"])
 }
 
-// SourceAudioABR returns the highest "abr" (kbps) among the audio-only formats in raw, a
-// video's full yt-dlp JSON, or 0 when none reports one. When yt-dlp marks an original-language
-// track (language_preference above 0; dubs get -1), only those count, since a download takes
-// the original and a dub's higher rate would lift the cap for nothing.
-func SourceAudioABR(raw map[string]any) float64 {
-	best, bestOriginal := 0.0, 0.0
-	formats, _ := raw["formats"].([]any)
+// originalAudio returns the audio-only formats a download takes its sound from. When yt-dlp
+// marks an original-language track (language_preference above 0; dubs get -1), only those
+// count, so a dub's higher rate or bigger file doesn't stand in for the original.
+func originalAudio(formats []any) []map[string]any {
+	var all, originals []map[string]any
 	for _, f := range formats {
 		format, ok := f.(map[string]any)
 		if !ok || !isAudioOnly(format) {
 			continue
 		}
-		abr, ok := asNumber(format["abr"])
-		if !ok {
-			continue
-		}
-		best = math.Max(best, abr)
+		all = append(all, format)
 		if pref, ok := asNumber(format["language_preference"]); ok && pref > 0 {
-			bestOriginal = math.Max(bestOriginal, abr)
+			originals = append(originals, format)
 		}
 	}
-	if bestOriginal > 0 {
-		return bestOriginal
+	if len(originals) > 0 {
+		return originals
+	}
+	return all
+}
+
+// SourceAudioABR returns the highest "abr" (kbps) among raw's originalAudio formats, raw being
+// a video's full yt-dlp JSON, or 0 when none reports one.
+func SourceAudioABR(raw map[string]any) float64 {
+	formats, _ := raw["formats"].([]any)
+	best := 0.0
+	for _, format := range originalAudio(formats) {
+		if abr, ok := asNumber(format["abr"]); ok {
+			best = math.Max(best, abr)
+		}
 	}
 	return best
 }
@@ -1204,10 +1219,8 @@ func qualities(formats []any) []Quality {
 		}
 	}
 	audioSize := 0.0
-	for _, f := range maps {
-		if isAudioOnly(f) {
-			audioSize = math.Max(audioSize, sizeOf(f))
-		}
+	for _, f := range originalAudio(formats) {
+		audioSize = math.Max(audioSize, sizeOf(f))
 	}
 	type group struct {
 		codecs []string

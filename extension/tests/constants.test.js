@@ -386,7 +386,7 @@ test("presetSummary describes each preset", () => {
   assert.equal(constants.presetSummary("standard"), "Best MP4 · Tags, Chapters");
   assert.equal(constants.presetSummary("movie"), "Best MKV · Tags, Cover, Chapters, Subs, Dubs");
   assert.equal(constants.presetSummary("music"), "MP3 source rate · Tags, Cover");
-  assert.equal(constants.presetSummary("podcast"), "MP3 128 kbps · Tags, Cover, Chapters");
+  assert.equal(constants.presetSummary("podcast"), "MP3 96 kbps · Tags, Cover, Chapters");
   assert.equal(constants.presetSummary("discord"), "1080p MP4 · max 20 MB");
   assert.deepEqual(constants.DOWNLOAD_PRESETS.map((p) => p.value), ["standard", "movie", "music", "podcast", "discord", "custom"]);
   assert.equal(constants.presetSummary(constants.PRESET_CUSTOM), "");

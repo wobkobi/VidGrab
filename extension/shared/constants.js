@@ -283,8 +283,9 @@ YTDL.constants = (function () {
   // Ready-made downloads for the Preset select in the panel and on the options page, each
   // embedding only what its use needs. Standard is DEFAULT_SETTINGS.defaults, so a fresh install
   // shows it. Movie is MKV so YouTube's VP9/AV1 and Opus streams are kept as they are (MP4
-  // prefers AAC sound). Music and Podcast never go above the source's bitrate; Music has no
-  // chapters, which music players ignore in an MP3. Discord's "any" codec is H.264, since a max
+  // prefers AAC sound). Music matches the source's bitrate and has no chapters, which music
+  // players ignore in an MP3. Podcast's 96 kbps is plenty for speech and a quarter smaller than
+  // the 128 most videos' sound comes to. Discord's "any" codec is H.264, since a max
   // size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the select shows
   // when the choices match no preset.
   const PRESET_CUSTOM = "custom";
@@ -292,7 +293,7 @@ YTDL.constants = (function () {
     {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_chapters"]},
     {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mkv", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs", "embed_dubs"]},
     {value: "music", label: "Music", options: {kind: "audio", audio_format: "mp3", audio_bitrate: BITRATE_SOURCE}, embeds: ["embed_tags", "embed_thumbnail"]},
-    {value: "podcast", label: "Podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "128"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
+    {value: "podcast", label: "Podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "96"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
     {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
     {value: PRESET_CUSTOM, label: "Custom", options: null, embeds: []},
   ]);

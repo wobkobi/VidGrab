@@ -133,7 +133,7 @@ func TestAudioArgsEveryCombination(t *testing.T) {
 				if valueAfter(t, args, "-f") != "ba/b" || valueAfter(t, args, "--audio-quality") != want+"K" {
 					t.Errorf("%s: mp3 args wrong: %v", name, args)
 				}
-			} else if valueAfter(t, args, "-f") != "ba[ext=m4a]/ba/b" || slices.Contains(args, "--audio-quality") {
+			} else if valueAfter(t, args, "-f") != "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]/ba/b" || slices.Contains(args, "--audio-quality") {
 				t.Errorf("%s: m4a args wrong: %v", name, args)
 			}
 		}
@@ -192,7 +192,8 @@ func TestWithoutFfmpegRequestsSingleFileFormats(t *testing.T) {
 		t.Errorf("video args %v", video)
 	}
 	m4a := BuildArgs(options(map[string]string{"kind": "audio", "audio_format": "m4a"}), testURL, testOut, false, 4, false, testTools)
-	if valueAfter(t, m4a, "-f") != "ba[ext=m4a]" || slices.Contains(m4a, "-x") {
+	// AAC before YouTube's 5.1 AC-3 and E-AC-3 tracks, which also come as m4a
+	if valueAfter(t, m4a, "-f") != "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]" || slices.Contains(m4a, "-x") {
 		t.Errorf("m4a args %v", m4a)
 	}
 }
@@ -672,6 +673,20 @@ func TestSourceAudioABROriginalTrack(t *testing.T) {
 	]}`)
 	if got := SourceAudioABR(raw); got != 135.1 {
 		t.Fatalf("SourceAudioABR = %v, want 135.1", got)
+	}
+}
+
+// A height's size estimate adds the original track's audio, not a bigger dub's.
+func TestQualitiesSizeUsesOriginalAudio(t *testing.T) {
+	raw := decodeRaw(t, `{"id": "abcdefghijk", "formats": [
+		{"vcodec": "avc1.640028", "acodec": "none", "width": 1920, "height": 1080, "filesize": 1000},
+		{"vcodec": "none", "acodec": "opus", "filesize": 900, "language_preference": -1},
+		{"vcodec": "none", "acodec": "opus", "filesize": 500, "language_preference": 10}
+	]}`)
+	formats, _ := raw["formats"].([]any)
+	rows := qualities(formats)
+	if len(rows) != 1 || rows[0].FilesizeEst == nil || *rows[0].FilesizeEst != 1500 {
+		t.Fatalf("qualities = %+v, want one 1080p row of 1500", rows)
 	}
 }
 

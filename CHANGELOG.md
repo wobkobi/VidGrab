@@ -15,7 +15,11 @@ All notable changes to this project are documented here. The format follows
 - **Panel:** MP3 bitrate offers Match source, 128 and 96 kbps. YouTube's own sound tops out around
   130-150 kbps, so 320, 256, 192 and 160 are gone. Match source encodes at the step that fits the
   source (128 or 160 on most videos). A saved rate above 128 becomes Match source.
-- **Presets:** Podcast downloads an MP3 at 128 kbps with tags, cover and chapters.
+- **Presets:** Podcast downloads an MP3 at 96 kbps, plenty for speech, with tags, cover and
+  chapters.
+- **Helper:** An M4A download keeps an AAC track over YouTube's 5.1 AC-3 or E-AC-3 ones, which
+  most music players can't play. Quality size estimates count the original audio track, not a
+  bigger dub.
 - **Helper:** `/info` reports `audio_abr`, the source's audio bitrate. Jobs take any whole height
   from 144 to 4320 as the quality and `source`, 256, 160 or 96 as the MP3 bitrate.
 
