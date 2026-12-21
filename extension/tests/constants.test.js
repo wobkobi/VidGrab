@@ -327,6 +327,16 @@ test("mergeSettings moves old Movie and Music defaults to the new ones", () => {
   assert.equal(constants.presetMatch(constants.mergeSettings({version: 3, defaults: oldPhone}).defaults), constants.PRESET_CUSTOM);
 });
 
+test("menus offer only the common MP3 bitrates and older finer ones move up", () => {
+  assert.deepEqual(constants.AUDIO_BITRATES.map((b) => b.value), ["source", "320", "192", "128"]);
+  const stored = (audio_bitrate) => constants.mergeSettings({version: 4, defaults: {kind: "audio", audio_format: "mp3", audio_bitrate}}).defaults.audio_bitrate;
+  assert.equal(stored("256"), "320");
+  assert.equal(stored("160"), "192");
+  assert.equal(stored("96"), "128");
+  assert.equal(stored("192"), "192");
+  assert.equal(stored("64"), "source");
+});
+
 test("sendableOptions sends only the chosen kind's fields", () => {
   const all = {kind: "video", quality: "1080", codec: "h264", container: "mp4", audio_format: "mp3", audio_bitrate: "source", max_size_mb: 0};
   const video = constants.sendableOptions(all);
@@ -346,7 +356,7 @@ test("bitrateCap is the smallest step at or above the source", () => {
   assert.equal(constants.bitrateCap(48), 96);
   for (const unknown of [undefined, null, 0, -5, "x"]) assert.equal(constants.bitrateCap(unknown), 0);
   assert.equal(constants.DEFAULT_SETTINGS.defaults.audio_bitrate, constants.BITRATE_SOURCE);
-  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "256"}}).defaults.audio_bitrate, "256");
+  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "192"}}).defaults.audio_bitrate, "192");
   assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "999"}}).defaults.audio_bitrate, "source");
 });
 

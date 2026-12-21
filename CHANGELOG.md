@@ -12,9 +12,9 @@ All notable changes to this project are documented here. The format follows
 - **Panel:** Quality lists every height the video has, including 4320p (8K), 240p, 144p and
   widescreen heights such as 1072p, each with its size estimate. A 1072p film still matches a
   1080p default or preset. Options offers 4320p, 240p and 144p too.
-- **Panel:** MP3 bitrate stops at the step just above the video's own sound (usually 160 kbps on
-  YouTube), with that step marked as the source. New Match source choice picks it for each video,
-  and 256, 160 and 96 kbps join the list.
+- **Panel:** MP3 bitrate offers Match source, 320, 192 and 128 kbps, hiding any rate above the
+  video's own sound (usually 160 kbps on YouTube). Match source picks the step just above the
+  source for each video. A saved 256, 160 or 96 moves up to 320, 192 or 128.
 - **Presets:** Podcast downloads an MP3 at 128 kbps with tags, cover and chapters.
 - **Helper:** `/info` reports `audio_abr`, the source's audio bitrate. Jobs take any whole height
   from 144 to 4320 as the quality and `source`, 256, 160 or 96 as the MP3 bitrate.

@@ -494,7 +494,7 @@ ${detail}`);
     // A bitrate above the source's shows as the source's rate, which the helper lowers it to; the
     // choice itself stays, so Save as default keeps it for videos with better sound
     const bitrates = bitrateOptions();
-    const bitrateShown = bitrates.some((b) => b.value === options.audio_bitrate) ? options.audio_bitrate : bitrates[bitrates.length > 1 ? 1 : 0].value;
+    const bitrateShown = bitrates.some((b) => b.value === options.audio_bitrate) ? options.audio_bitrate : bitrates[0].value;
     fillSelect(ui.bitrate, bitrates, bitrateShown);
     markStandIn(ui.bitrate, options.audio_bitrate);
     const loading = Boolean(state.infoLoading) && state.mode === "video";

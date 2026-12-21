@@ -94,31 +94,46 @@ YTDL.constants = (function () {
   ];
 
   // MP3 bitrates. YouTube's sound is mostly 130-160 kbps Opus or AAC, and an MP3 above the source
-  // is bigger without sounding better, so the helper lowers any choice to the smallest step at or
-  // above the source (see bitrateCap). "source" asks for that step outright.
+  // is bigger without sounding better, so the helper lowers any choice to the smallest of
+  // BITRATE_STEPS at or above the source (see bitrateCap). "source" asks for that step outright.
+  // Menus offer only the common rates; the finer steps keep "Match source" close to the source
+  // and are still accepted from older settings and add-ons.
   const BITRATE_SOURCE = "source";
+  const BITRATE_STEPS = [320, 256, 192, 160, 128, 96];
   const AUDIO_BITRATES = [
     {value: BITRATE_SOURCE, label: "Match source"},
     {value: "320", label: "320 kbps"},
-    {value: "256", label: "256 kbps"},
     {value: "192", label: "192 kbps"},
-    {value: "160", label: "160 kbps"},
     {value: "128", label: "128 kbps"},
-    {value: "96", label: "96 kbps"},
   ];
 
   /**
-   * The highest MP3 bitrate worth offering for a source: the smallest step at or above its
-   * bitrate, so a 130 kbps Opus track gets 160 and nothing above. Matches the helper's CapBitrate.
+   * The highest MP3 bitrate worth encoding for a source: the smallest of {@link BITRATE_STEPS} at
+   * or above its bitrate, so a 130 kbps Opus track gets 160 and nothing above. Matches the
+   * helper's CapBitrate.
    * @param {unknown} abr - The source's audio bitrate in kbps, from /info's audio_abr.
    * @returns {number} The cap in kbps, or 0 when the source's bitrate is unknown.
    */
   function bitrateCap(abr) {
     const n = Number(abr);
     if (!Number.isFinite(n) || n <= 0) return 0;
-    const steps = AUDIO_BITRATES.filter((b) => b.value !== BITRATE_SOURCE).map((b) => Number(b.value));
-    const above = steps.filter((step) => step >= n);
-    return above.length ? Math.min(...above) : Math.max(...steps);
+    const above = BITRATE_STEPS.filter((step) => step >= n);
+    return above.length ? Math.min(...above) : Math.max(...BITRATE_STEPS);
+  }
+
+  /**
+   * A stored MP3 bitrate as one the menus offer: a finer step (256, 160, 96) becomes the common
+   * rate above it, like an odd height becomes the step above.
+   * @param {unknown} value - Stored audio_bitrate.
+   * @param {string} fallback - Default when the value is not a known bitrate.
+   * @returns {string} A value from {@link AUDIO_BITRATES}.
+   */
+  function storedBitrate(value, fallback) {
+    if (AUDIO_BITRATES.some((b) => b.value === value)) return value;
+    const n = Number(value);
+    if (!BITRATE_STEPS.includes(n)) return fallback;
+    const offered = AUDIO_BITRATES.filter((b) => b.value !== BITRATE_SOURCE).map((b) => Number(b.value));
+    return String(Math.min(...offered.filter((step) => step >= n)));
   }
 
   // Max size presets, a ladder of common upload limits: 10 MB free GitHub and many forums, 20 MB
@@ -611,7 +626,7 @@ YTDL.constants = (function () {
         codec: pickEnum(sd.codec, CODECS, d.defaults.codec),
         container: pickEnum(sd.container, CONTAINERS, d.defaults.container),
         audio_format: pickEnum(sd.audio_format, AUDIO_FORMATS, d.defaults.audio_format),
-        audio_bitrate: pickEnum(sd.audio_bitrate, AUDIO_BITRATES, d.defaults.audio_bitrate),
+        audio_bitrate: storedBitrate(sd.audio_bitrate, d.defaults.audio_bitrate),
         max_size_mb: storedMaxSize(sd.max_size_mb),
         ...Object.fromEntries(METADATA.map(({key}) => [key, bool(sd[key], d.defaults[key])])),
       },
