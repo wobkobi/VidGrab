@@ -396,10 +396,12 @@ var (
 const errYtDlpUnreadable = "yt-dlp returned unreadable data"
 
 // Tools locates the external programs. YtDlp is the yt-dlp executable; FfmpegDir is the folder
-// holding ffmpeg and ffprobe, or "" to let yt-dlp find them on PATH.
+// holding ffmpeg and ffprobe, or "" to let yt-dlp find them on PATH. JSRuntime is a
+// --js-runtimes value such as "deno:C:\...\deno.exe", or "" for none.
 type Tools struct {
 	YtDlp     string
 	FfmpegDir string
+	JSRuntime string
 }
 
 // YtDlpError means yt-dlp failed; Message is the last ERROR: line (or a fixed summary) and
@@ -476,6 +478,10 @@ func DefaultRunner(ctx context.Context, argv []string) (string, string, int, err
 // --encoding utf-8 is needed because the standalone yt-dlp.exe ignores PYTHONIOENCODING and
 // prints in the console code page, which silently drops characters such as Korean or "⧸" from
 // printed file paths, so the helper could not find the file it had just downloaded.
+//
+// --js-runtimes names the JavaScript runtime that solves YouTube's challenges. Without one a
+// signed-in request gets only images, and every download fails with "Requested format is not
+// available".
 func CommonFlags(cookies bool, tools Tools) []string {
 	flags := []string{"--ignore-config", "--no-update", "--color", "never", "--encoding", "utf-8"}
 	if cookies {
@@ -483,6 +489,9 @@ func CommonFlags(cookies bool, tools Tools) []string {
 	}
 	if tools.FfmpegDir != "" {
 		flags = append(flags, "--ffmpeg-location", tools.FfmpegDir)
+	}
+	if tools.JSRuntime != "" {
+		flags = append(flags, "--js-runtimes", tools.JSRuntime)
 	}
 	return flags
 }
@@ -850,11 +859,12 @@ func FetchRawInfo(ctx context.Context, tools Tools, url string, flat bool, items
 // ChildEnv returns the environment for yt-dlp children. The standalone yt-dlp build is a frozen
 // Python program, so the PYTHON* variables still force UTF-8, unbuffered output and keep
 // non-ASCII titles intact. Once SetChildTempDir has named a folder, TEMP and TMP point there,
-// so leftovers of killed runs can be swept (see TrackChild).
+// so leftovers of killed runs can be swept (see TrackChild), and so does DENO_DIR, Deno's
+// cache, which would otherwise land in %LOCALAPPDATA%\deno and outlive an uninstall.
 func ChildEnv() []string {
 	overrides := [][2]string{{"PYTHONIOENCODING", "utf-8"}, {"PYTHONUTF8", "1"}, {"PYTHONUNBUFFERED", "1"}}
 	if dir := ChildTempDir(); dir != "" {
-		overrides = append(overrides, [2]string{"TEMP", dir}, [2]string{"TMP", dir})
+		overrides = append(overrides, [2]string{"TEMP", dir}, [2]string{"TMP", dir}, [2]string{"DENO_DIR", filepath.Join(dir, "deno")})
 	}
 	env := make([]string, 0, len(os.Environ())+len(overrides))
 	for _, entry := range os.Environ() {

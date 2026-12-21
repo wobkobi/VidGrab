@@ -15,11 +15,11 @@ YouTube videos, Shorts and playlists, downloaded from Firefox on Windows in one 
 
 Needs Firefox 142+ and Windows 10 or 11 (x64; ARM runs it through emulation).
 
-1. **Download the helper**, `VidGrab-Setup-<version>.exe`, from the [latest release](https://github.com/wobkobi/VidGrab/releases/latest).
+1. **Download the helper**, `VidGrab-<version>-setup-x64.exe`, from the [latest release](https://github.com/wobkobi/VidGrab/releases/latest).
 2. **Double-click it once.** No admin rights needed. It isn't code-signed, so SmartScreen may say "Windows protected your PC"; click **More info > Run anyway**.
 3. **Install [VidGrab for YouTube](https://addons.mozilla.org/firefox/addon/vidgrab/)** from addons.mozilla.org.
 
-The order doesn't matter and no restart is needed. On first run the helper downloads yt-dlp and, if it isn't installed, ffmpeg (about 125 MB together). It installs to `%LOCALAPPDATA%\VidGrab\`, so you can delete the downloaded file; uninstall it from Settings > Apps.
+The order doesn't matter and no restart is needed. On first run the helper downloads yt-dlp, Deno (which yt-dlp needs for YouTube) and, if it isn't installed, ffmpeg (about 170 MB together). It installs to `%LOCALAPPDATA%\VidGrab\`, so you can delete the downloaded file; uninstall it from Settings > Apps.
 
 ## Using it
 
@@ -30,12 +30,12 @@ Click **Download** next to Like for your default format, or the arrow beside it 
 - [Using VidGrab](docs/usage.md): the panel, playlists, clips, Max size, the popup and where files are saved.
 - [Options](docs/options.md): every setting and its default.
 - [Troubleshooting](docs/troubleshooting.md): common errors and fixes.
-- [How it works](docs/how-it-works.md): how Max size picks the quality, performance, where yt-dlp and ffmpeg come from, and what the install changes.
+- [How it works](docs/how-it-works.md): how Max size picks the quality, performance, where yt-dlp, ffmpeg and Deno come from, and what the install changes.
 - [Helper API](docs/api.md): the local HTTP API the add-on drives the helper through.
 
 ## Privacy
 
-The add-on talks only to the helper on your own computer. The helper connects only to the sites you download from (through yt-dlp) and to GitHub for yt-dlp and ffmpeg. Nothing sends analytics or personal data. Firefox cookies are read only when you turn that on, and only for downloads you start.
+The add-on talks only to the helper on your own computer. The helper connects only to the sites you download from (through yt-dlp) and to GitHub for yt-dlp, ffmpeg and Deno. Nothing sends analytics or personal data. Firefox cookies are read only when you turn that on, and only for downloads you start.
 
 ## Licence
 

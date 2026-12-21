@@ -285,7 +285,35 @@ YTDL.format = (function () {
     return !THROTTLED.test(`${job.error}\n${job.detail || ""}`);
   }
 
-  return {bytes, eta, percent, codecName, bitrate, channels, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, isUnavailable, convertingLabel, convertingMeta, setupStatus, videoId};
+  // Common yt-dlp failures, reworded with what to do about them. yt-dlp's messages run to
+  // several lines with FAQ links; callers keep the full text on hover. Age checks come before
+  // the generic sign-in match, since YouTube words both as "Sign in to confirm...". Same
+  // wording as the helper's JobErrorMessage (helper/internal/core/errors.go), which rewords
+  // job errors itself; this covers older helpers and /info, which the helper doesn't reword.
+  const KNOWN_ERRORS = [
+    [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in the add-on's settings"],
+    [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in the add-on's settings"],
+    [/private video/i, "Private video: turn on Use Firefox cookies if your account has access"],
+    [/members[- ]only|join this channel/i, "Members-only: turn on Use Firefox cookies if your account is a member"],
+    [
+      /could not copy .*cookie|cookie.*(is )?locked|database is locked/i,
+      "Close Firefox's other profiles or restart Firefox, then retry (couldn't read Firefox cookies)",
+    ],
+    [/premieres? in|live event will begin|will begin in/i, "Not out yet: an upcoming premiere or stream"],
+    [/video unavailable|no longer available|has been removed/i, "Video unavailable"],
+  ];
+
+  /**
+   * Reword a known yt-dlp failure as a short message saying what to do about it.
+   * @param {string} error - Error text from the helper.
+   * @returns {string} The plain message, or error unchanged when no pattern knows it.
+   */
+  function plainError(error) {
+    const known = KNOWN_ERRORS.find(([pattern]) => pattern.test(error));
+    return known ? known[1] : error;
+  }
+
+  return {bytes, eta, percent, codecName, bitrate, channels, parseRange, parseTime, clock, statusLabel, isConverting, isPreparing, isUnavailable, plainError, convertingLabel, convertingMeta, setupStatus, videoId};
 })();
 
 if (typeof module !== "undefined") module.exports = YTDL.format;

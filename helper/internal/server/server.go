@@ -82,12 +82,13 @@ var (
 )
 
 // ToolsState is the part of system.Tools the server needs: the setup state for /health and
-// the 503 answer, the tool paths once ready, whether ffmpeg is among them, and Start to retry
-// a failed setup (POST /setup).
+// the 503 answer, the tool paths once ready, whether ffmpeg is among them, the JavaScript
+// runtime for yt-dlp, and Start to retry a failed setup (POST /setup).
 type ToolsState interface {
 	Status() system.ToolsStatus
 	Paths() (ytdlp string, ffmpegDir string, ok bool)
 	FfmpegReady() bool
+	JSRuntime() string
 	Start()
 }
 
@@ -376,7 +377,7 @@ func (s *Server) idleFor() time.Duration {
 
 func (s *Server) coreTools() core.Tools {
 	ytdlp, ffmpegDir, _ := s.cfg.Tools.Paths()
-	return core.Tools{YtDlp: ytdlp, FfmpegDir: ffmpegDir}
+	return core.Tools{YtDlp: ytdlp, FfmpegDir: ffmpegDir, JSRuntime: s.cfg.Tools.JSRuntime()}
 }
 
 // fetchWithTools is the default InfoFetcher: core.FetchRawInfo with the downloaded tools.
@@ -385,7 +386,7 @@ func (s *Server) fetchWithTools(ctx context.Context, url string, flat bool, item
 	if !ok {
 		return nil, &core.YtDlpError{Message: SetupError}
 	}
-	return core.FetchRawInfo(ctx, core.Tools{YtDlp: ytdlp, FfmpegDir: ffmpegDir}, url, flat, items, cookies, nil)
+	return core.FetchRawInfo(ctx, core.Tools{YtDlp: ytdlp, FfmpegDir: ffmpegDir, JSRuntime: s.cfg.Tools.JSRuntime()}, url, flat, items, cookies, nil)
 }
 
 // cachedInfo returns the unexpired /info summary for a canonical URL under the current cookies

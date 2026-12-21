@@ -78,7 +78,7 @@ Changing anything by hand switches it to **Custom**. Standard is what a fresh in
 
 YouTube's own sound tops out around 130 to 150 kbps even on big channels, and a higher MP3 makes a bigger file that sounds no better. Below 64 kbps an MP3 sounds muffled even for voices. M4A keeps YouTube's own track as it is, with no bitrate to pick.
 
-When your choice is above what the video has, the list shows the closest entry marked *(closest here)* and keeps your choice for other videos. Both lists say *(loading)* until the video's details arrive; Download works meanwhile and gives the same file.
+When your choice is above what the video has, the list shows the closest entry marked *(closest here)* and keeps your choice for other videos. Both lists say *(loading)* until the video's details arrive, and Quality lists up to 1080p until then; Download works meanwhile and gives the same file.
 
 ## Metadata
 

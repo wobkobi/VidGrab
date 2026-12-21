@@ -65,8 +65,9 @@ Rough file sizes per 10 minutes of video (4K is often 1 GB or more). The panel s
 
 - **yt-dlp**: the standalone build from the latest [yt-dlp release](https://github.com/yt-dlp/yt-dlp/releases), checked against the release's `SHA2-256SUMS`.
 - **ffmpeg**: an `ffmpeg` and `ffprobe` already on `PATH` are used as they are. Otherwise the helper downloads the static GPL build from [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases), checked against the published SHA-256 sums. Set `VIDGRAB_IGNORE_PATH_FFMPEG=1` to force the download even when ffmpeg is on `PATH`.
+- **Deno**: the JavaScript runtime yt-dlp uses to answer YouTube's challenges. Without one, YouTube gives a signed-in request (Use Firefox cookies) nothing to download. The helper downloads the latest [Deno release](https://github.com/denoland/deno/releases), checked against its published SHA-256 sum, after yt-dlp and ffmpeg; downloads work meanwhile. Its cache stays in the helper's `data\tmp` folder.
 
-Both live in the install folder under `data\tools\`. The folder also holds the backend key (`data\token`), settings, update state and the log (`data\server.log`).
+All three live in the install folder under `data\tools\`. The folder also holds the backend key (`data\token`), settings, update state and the log (`data\server.log`).
 
 ## Install
 

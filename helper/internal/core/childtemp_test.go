@@ -41,7 +41,7 @@ func TestChildEnvUsesPrivateTemp(t *testing.T) {
 	}
 	dir := useChildTemp(t)
 	env := ChildEnv()
-	for _, w := range []string{"TEMP=" + dir, "TMP=" + dir} {
+	for _, w := range []string{"TEMP=" + dir, "TMP=" + dir, "DENO_DIR=" + filepath.Join(dir, "deno")} {
 		if !slices.Contains(env, w) {
 			t.Errorf("env lacks %q", w)
 		}

@@ -119,33 +119,13 @@ function formatTag(options) {
   return maxSize ? `${container} ${quality} ≤${maxSize} MB` : `${container} ${quality}`;
 }
 
-// Common yt-dlp failures, reworded with what to do about them. yt-dlp's messages run to
-// several lines with FAQ links; the full text stays on the row's tooltip. Age checks come
-// before the generic sign-in match, since YouTube words both as "Sign in to confirm...".
-// Newer helpers reword these themselves (core.JobErrorMessage, same wording), so this
-// list is the fallback for older helpers.
-const KNOWN_ERRORS = [
-  [/confirm your age|inappropriate for some users|age[- ]restricted/i, "Age-restricted: turn on Use Firefox cookies in the add-on's settings"],
-  [/not a bot|sign in to confirm/i, "YouTube wants a sign-in: turn on Use Firefox cookies in the add-on's settings"],
-  [/private video/i, "Private video: turn on Use Firefox cookies if your account has access"],
-  [/members[- ]only|join this channel/i, "Members-only: turn on Use Firefox cookies if your account is a member"],
-  [
-    /could not copy .*cookie|cookie.*(is )?locked|database is locked/i,
-    "Close Firefox's other profiles or restart Firefox, then retry (couldn't read Firefox cookies)",
-  ],
-  [/premieres? in|live event will begin|will begin in/i, "Not out yet: an upcoming premiere or stream"],
-  [/video unavailable|no longer available|has been removed/i, "Video unavailable"],
-];
-
 /**
  * Short form of a job's error message, for the row's meta line.
  * @param {string} [error] - Error from the backend.
  * @returns {string} A known error reworded, otherwise the error itself.
  */
 function shortError(error) {
-  if (!error) return "Download failed";
-  const known = KNOWN_ERRORS.find(([pattern]) => pattern.test(error));
-  return known ? known[1] : error;
+  return error ? format.plainError(error) : "Download failed";
 }
 
 /**
