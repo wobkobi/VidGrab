@@ -109,7 +109,9 @@ function formatTag(options) {
   if (!options) return "";
   if (options.kind === "audio") {
     const fmt = String(options.audio_format || "").toUpperCase();
-    return options.audio_format === "mp3" ? `${fmt} ${options.audio_bitrate}k` : fmt;
+    if (options.audio_format !== "mp3") return fmt;
+    // "source" before the helper has resolved it to the source's rate
+    return options.audio_bitrate === "source" ? `${fmt} source` : `${fmt} ${options.audio_bitrate}k`;
   }
   const quality = options.quality === "best" ? "best" : `${options.quality}p`;
   const maxSize = Number(options.max_size_mb) > 0 ? Number(options.max_size_mb) : 0;

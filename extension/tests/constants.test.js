@@ -28,7 +28,7 @@ test("mergeSettings deep-merges defaults and selectors", () => {
   });
   assert.equal(merged.defaults.kind, "audio");
   assert.equal(merged.defaults.quality, "best");
-  assert.equal(merged.defaults.audio_bitrate, "192");
+  assert.equal(merged.defaults.audio_bitrate, "source");
   assert.equal(merged.selectors.watchInsertion, "last");
   assert.equal(merged.selectors.watchContainer, constants.DEFAULT_SETTINGS.selectors.watchContainer);
   assert.equal(merged.cookies, true);
@@ -163,8 +163,9 @@ test("helperOutdated flags helpers older than MIN_HELPER_VERSION only", () => {
   assert.equal(constants.helperOutdated(constants.MIN_HELPER_VERSION), false);
   assert.equal(constants.helperOutdated("2.12.9"), true);
   assert.equal(constants.helperOutdated("2.13.1"), true);
-  assert.equal(constants.helperOutdated("2.14.0"), false);
-  assert.equal(constants.helperOutdated("2.14.1"), false);
+  assert.equal(constants.helperOutdated("2.14.2"), true);
+  assert.equal(constants.helperOutdated("2.15.0"), false);
+  assert.equal(constants.helperOutdated("2.15.1"), false);
   assert.equal(constants.helperOutdated("3.0"), false);
   for (const version of ["dev", "", null, undefined, 2]) assert.equal(constants.helperOutdated(version), false);
 });
@@ -229,21 +230,22 @@ test("metadataBlocked allows dubbed audio on full videos and clips only", () => 
 test("Movie is the only preset that ticks dubbed audio", () => {
   const movie = constants.presetOptions("movie");
   assert.equal(movie.embed_dubs, true);
-  assert.equal(movie.container, "mp4");
+  // MKV keeps YouTube's own streams, where MP4 would prefer AAC sound
+  assert.equal(movie.container, "mkv");
   assert.equal(constants.downloadPreset(movie), "movie");
   assert.equal(constants.downloadPreset({...movie, embed_dubs: false}), constants.PRESET_CUSTOM);
-  assert.equal(constants.presetOptions("video_podcast").embed_dubs, false);
-  assert.equal(constants.downloadPreset({...constants.presetOptions("video_podcast"), embed_dubs: true}), constants.PRESET_CUSTOM);
+  assert.equal(constants.presetOptions("standard").embed_dubs, false);
+  assert.equal(constants.downloadPreset({...constants.presetOptions("standard"), embed_dubs: true}), constants.PRESET_CUSTOM);
   for (const preset of constants.DOWNLOAD_PRESETS) {
     if (preset.value === "movie" || !preset.options) continue;
     assert.equal(constants.presetOptions(preset.value).embed_dubs, false, preset.value);
   }
 });
 
-test("every metadata choice has a short summary word and a false default", () => {
+test("every metadata choice has a short summary word, and only Standard's are on by default", () => {
   for (const {key, short} of constants.METADATA) {
     assert.ok(typeof short === "string" && short.length > 0, key);
-    assert.equal(constants.DEFAULT_SETTINGS.defaults[key], false, key);
+    assert.equal(constants.DEFAULT_SETTINGS.defaults[key], key === "embed_tags" || key === "embed_chapters", key);
   }
   assert.equal(constants.mergeSettings({defaults: {embed_dubs: true}}).defaults.embed_dubs, true);
   assert.equal(constants.mergeSettings({defaults: {embed_dubs: "yes"}}).defaults.embed_dubs, false);
@@ -280,12 +282,43 @@ test("the shipped default is Standard and presets ignore the other tab", () => {
 });
 
 test("mergeSettings keeps boolean metadata defaults only", () => {
-  assert.equal(constants.mergeSettings({}).defaults.embed_tags, false);
-  const merged = constants.mergeSettings({defaults: {embed_tags: true, embed_subs: "yes", embed_chapters: 1}});
-  assert.equal(merged.defaults.embed_tags, true);
+  assert.equal(constants.mergeSettings({}).defaults.embed_tags, true);
+  const merged = constants.mergeSettings({version: 4, defaults: {embed_tags: false, embed_subs: "yes", embed_chapters: 1}});
+  assert.equal(merged.defaults.embed_tags, false);
   assert.equal(merged.defaults.embed_subs, false);
-  assert.equal(merged.defaults.embed_chapters, false);
+  // Not a boolean, so it takes the default
+  assert.equal(merged.defaults.embed_chapters, true);
   assert.equal(merged.defaults.embed_thumbnail, false);
+});
+
+test("mergeSettings moves an old Standard default to the new one and leaves other choices", () => {
+  const oldStandard = {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0, embed_tags: false, embed_thumbnail: false, embed_chapters: false, embed_subs: false, embed_dubs: false};
+  const moved = constants.mergeSettings({version: 3, defaults: oldStandard}).defaults;
+  assert.equal(moved.embed_tags, true);
+  assert.equal(moved.embed_chapters, true);
+  assert.equal(constants.presetMatch(moved), "standard");
+  // Saved from version 4 on, all-off is a deliberate choice
+  assert.equal(constants.mergeSettings({version: 4, defaults: oldStandard}).defaults.embed_tags, false);
+  // Anything other than the old Standard is kept as it was
+  const hd = constants.mergeSettings({version: 3, defaults: {...oldStandard, quality: "1080"}}).defaults;
+  assert.equal(hd.embed_tags, false);
+  assert.equal(hd.embed_chapters, false);
+  const covered = constants.mergeSettings({version: 3, defaults: {...oldStandard, embed_thumbnail: true}}).defaults;
+  assert.equal(covered.embed_tags, false);
+  assert.equal(covered.embed_thumbnail, true);
+});
+
+test("bitrateCap is the smallest step at or above the source", () => {
+  assert.equal(constants.bitrateCap(130), 160);
+  assert.equal(constants.bitrateCap(160), 160);
+  assert.equal(constants.bitrateCap(160.4), 192);
+  assert.equal(constants.bitrateCap(256), 256);
+  assert.equal(constants.bitrateCap(400), 320);
+  assert.equal(constants.bitrateCap(48), 96);
+  for (const unknown of [undefined, null, 0, -5, "x"]) assert.equal(constants.bitrateCap(unknown), 0);
+  assert.equal(constants.DEFAULT_SETTINGS.defaults.audio_bitrate, constants.BITRATE_SOURCE);
+  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "256"}}).defaults.audio_bitrate, "256");
+  assert.equal(constants.mergeSettings({defaults: {audio_bitrate: "999"}}).defaults.audio_bitrate, "source");
 });
 
 test("presetMatch counts boxes the tab or size greys out as unticked", () => {
@@ -310,11 +343,12 @@ test("sendableOptions drops blocked embeds and forces MP4 under a max size", () 
 });
 
 test("presetSummary describes each preset", () => {
-  assert.equal(constants.presetSummary("standard"), "Best MP4");
-  assert.equal(constants.presetSummary("movie"), "Best MP4 · Tags, Cover, Chapters, Subs, Dubs");
-  assert.equal(constants.presetSummary("music"), "MP3 320 kbps · Tags, Cover, Chapters");
+  assert.equal(constants.presetSummary("standard"), "Best MP4 · Tags, Chapters");
+  assert.equal(constants.presetSummary("movie"), "Best MKV · Tags, Cover, Chapters, Subs, Dubs");
+  assert.equal(constants.presetSummary("music"), "MP3 source rate · Tags, Cover");
+  assert.equal(constants.presetSummary("podcast"), "MP3 128 kbps · Tags, Cover, Chapters");
   assert.equal(constants.presetSummary("discord"), "1080p MP4 · max 20 MB");
-  assert.equal(constants.presetSummary("phone"), "1080p H.264 MP4 · Tags, Cover");
+  assert.deepEqual(constants.DOWNLOAD_PRESETS.map((p) => p.value), ["standard", "movie", "music", "podcast", "discord", "custom"]);
   assert.equal(constants.presetSummary(constants.PRESET_CUSTOM), "");
   for (const preset of constants.DOWNLOAD_PRESETS) {
     if (preset.value !== constants.PRESET_CUSTOM) assert.ok(constants.presetSummary(preset.value), preset.value);
@@ -333,7 +367,7 @@ test("defaultsLabel names the preset, or the streams with any max size", () => {
 
 test("mergeSettings gives version 2 settings the file defaults", () => {
   const merged = constants.mergeSettings({version: 2, cookies: true, selectors: {watchInsertion: "first"}});
-  assert.equal(merged.version, 3);
+  assert.equal(merged.version, constants.SETTINGS_VERSION);
   assert.equal(merged.file_exists, "ask");
   assert.equal(merged.number_prefix, false);
   assert.equal(merged.download_dir, "");

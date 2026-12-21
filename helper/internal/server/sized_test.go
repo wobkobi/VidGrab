@@ -818,10 +818,11 @@ func TestSizedJobCancelDuringConversionRemovesFiles(t *testing.T) {
 func TestSizedOptionIgnoredForAudio(t *testing.T) {
 	q, starter, fakes := sizedQueue(t, clipInfo, "libx264")
 	opts := defaults()
-	opts.Kind, opts.MaxSizeMB = "audio", 10
+	// M4A has no bitrate to resolve, so any info fetch would be the size path's
+	opts.Kind, opts.MaxSizeMB, opts.AudioFormat = "audio", 10, "m4a"
 	id := create(t, q, watchURL(videos[0]), opts)
 	waitFor(t, func() bool { return status(t, q, id) == "complete" })
-	if fakes.calls() != 0 || starter.proc(0).argAfter("--audio-format") != "mp3" {
+	if fakes.calls() != 0 || starter.proc(0).argAfter("--audio-format") != "m4a" {
 		t.Fatalf("audio job took the size path: %v", starter.proc(0).args)
 	}
 }

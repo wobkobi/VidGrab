@@ -7,7 +7,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
   const content = YTDL.content;
   if (!content || !content.ready) return;
 
-  const { QUALITIES, CODECS, SIZED_CODECS, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, MAX_SIZES, MAX_SIZE_CUSTOM, LIMITS } = YTDL.constants;
+  const { QUALITIES, CODECS, SIZED_CODECS, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, BITRATE_SOURCE, bitrateCap, MAX_SIZES, MAX_SIZE_CUSTOM, LIMITS } = YTDL.constants;
   const { NEEDS_FFMPEG, HELPER_MISSING, maxSizeChoice, maxSizeValue } = YTDL.constants;
   const { METADATA, DOWNLOAD_PRESETS, PRESET_CUSTOM, presetOptions, presetMatch, presetSummary, metadataBlocked, sendableOptions } = YTDL.constants;
   const format = YTDL.format;
@@ -315,26 +315,97 @@ ${detail}`);
   }
 
   /**
-   * Quality options for the select: heights from /info when present, otherwise every preset.
+   * One row per height /info reports, tallest first. A height that isn't a standard step, such
+   * as 1072 for a 2.4:1 film, takes the value of the smallest standard step above it (1080) when
+   * no other row has that step: -S res:1080 picks the 1072 stream anyway, and a saved 1080p
+   * default or preset still matches. Otherwise the row's value is its own height.
+   * @returns {Array<{value: string, height: number, q: object}>|null} Rows, or null without /info heights.
+   */
+  function heightRows() {
+    const info = state.info;
+    if (!info || !Array.isArray(info.qualities) || !info.qualities.length) return null;
+    const steps = QUALITIES.filter((s) => s.value !== "best").map((s) => Number(s.value));
+    const heights = info.qualities.map((q) => Number(q.height)).filter((h) => Number.isInteger(h) && h > 0);
+    const taken = new Set(heights.filter((h) => steps.includes(h)));
+    return info.qualities
+      .filter((q) => Number.isInteger(Number(q.height)) && Number(q.height) > 0)
+      .map((q) => {
+        const height = Number(q.height);
+        let value = height;
+        if (!steps.includes(height)) {
+          const above = steps.filter((s) => s > height);
+          const step = above.length ? Math.min(...above) : 0;
+          if (step && !taken.has(step)) {
+            taken.add(step);
+            value = step;
+          }
+        }
+        return { value: String(value), height, q };
+      })
+      // The helper takes heights from 144 to 4320 only
+      .filter((row) => Number(row.value) >= 144 && Number(row.value) <= 4320)
+      .sort((a, b) => b.height - a.height);
+  }
+
+  /**
+   * Label a height the way the quality select does: "2160p (4K)" for a standard step, else "1072p".
+   * @param {number} height - Frame height (the shorter side).
+   * @returns {string} The label.
+   */
+  function heightLabel(height) {
+    const step = QUALITIES.find((s) => s.value === String(height));
+    return step ? step.label : `${height}p`;
+  }
+
+  /**
+   * Quality options for the select: Best plus every height /info reports, otherwise every
+   * standard step.
    * @returns {Array<{value: string, label: string, disabled: boolean}>} Select options.
    */
   function qualityOptions() {
-    const info = state.info;
-    const presets = QUALITIES;
+    const rows = heightRows();
     let list;
-    if (info && Array.isArray(info.qualities) && info.qualities.length) {
-      const byHeight = new Map(info.qualities.map((q) => [String(q.height), q]));
-      list = presets
-        .filter((preset) => preset.value === "best" || byHeight.has(preset.value))
-        .map((preset) => {
-          const q = byHeight.get(preset.value);
-          const size = q && q.filesize_est ? format.bytes(q.filesize_est) : "";
-          return { value: preset.value, label: size ? `${preset.label} - ~${size}` : preset.label };
-        });
+    if (rows) {
+      list = [{ value: "best", label: QUALITIES[0].label }].concat(
+        rows.map(({ value, height, q }) => {
+          const size = q.filesize_est ? format.bytes(q.filesize_est) : "";
+          return { value, label: size ? `${heightLabel(height)} - ~${size}` : heightLabel(height) };
+        }),
+      );
     } else {
-      list = presets.map((preset) => ({ value: preset.value, label: preset.label }));
+      list = QUALITIES.map((s) => ({ value: s.value, label: s.label }));
     }
     return list.map((opt) => ({ ...opt, disabled: !allowed({ ...state.options, kind: "video", quality: opt.value }) }));
+  }
+
+  /**
+   * The quality the select should show: a saved height this video lacks falls to the tallest
+   * row at or below it (what -S res:N would download), or the shortest row when all are taller.
+   * @param {Array<{value: string, disabled: boolean}>} list - The quality options.
+   * @param {string} wanted - The chosen quality.
+   * @returns {string} The value to select.
+   */
+  function closestQuality(list, wanted) {
+    const enabled = list.filter((opt) => !opt.disabled);
+    if (wanted === "best" || enabled.some((opt) => opt.value === wanted)) return wanted;
+    const heights = enabled.filter((opt) => opt.value !== "best");
+    if (!heights.length) return wanted;
+    const below = heights.filter((opt) => Number(opt.value) <= Number(wanted));
+    return (below[0] || heights[heights.length - 1]).value;
+  }
+
+  /**
+   * MP3 bitrate options, none above what the video's own sound supports when /info says it.
+   * The top one notes that it is the source's rate, and "Match source" names the rate it gives.
+   * @returns {Array<{value: string, label: string}>} Select options.
+   */
+  function bitrateOptions() {
+    const cap = bitrateCap(state.info && state.info.audio_abr);
+    if (!cap) return AUDIO_BITRATES.map((b) => ({ value: b.value, label: b.label }));
+    return AUDIO_BITRATES.filter((b) => b.value === BITRATE_SOURCE || Number(b.value) <= cap).map((b) => {
+      if (b.value === BITRATE_SOURCE) return { value: b.value, label: `${b.label} (${cap} kbps)` };
+      return { value: b.value, label: Number(b.value) === cap ? `${b.label} (source)` : b.label };
+    });
   }
 
   /**
@@ -344,8 +415,11 @@ ${detail}`);
   function codecOptions() {
     const info = state.info;
     let available = null;
-    if (info && Array.isArray(info.qualities) && state.options.quality !== "best") {
-      const q = info.qualities.find((item) => String(item.height) === state.options.quality);
+    const shown = state.ui.quality.value;
+    const rows = shown !== "best" ? heightRows() : null;
+    if (info && rows) {
+      const row = rows.find((item) => item.value === shown);
+      const q = row && row.q;
       if (q && Array.isArray(q.codecs) && q.codecs.length) available = new Set(q.codecs.map(normaliseCodec));
     }
     return CODECS.map((codec) => {
@@ -377,8 +451,12 @@ ${detail}`);
     ui.sizeCustom.hidden = !custom;
     ui.sizeHint.hidden = !sized;
 
-    fillSelect(ui.quality, qualityOptions(), options.quality);
-    options.quality = ui.quality.value;
+    // The select shows the closest height this video has, but the choice itself only changes when
+    // it can't download at all (above 720p without ffmpeg). A saved 2160p stays 2160p, which
+    // -S res:2160 still downloads at this video's best, so Save as default never narrows it.
+    const qualities = qualityOptions();
+    fillSelect(ui.quality, qualities, closestQuality(qualities, options.quality));
+    if (!allowed({ ...options, kind: "video" })) options.quality = ui.quality.value;
     // With a max size the codec is the one the file is converted to (or picked in), so only
     // H.264 and AV1 make sense; the plain preference comes back when the size is turned off
     fillSelect(ui.codec, sized ? SIZED_CODECS : codecOptions(), sized && options.codec !== "av1" ? "any" : options.codec);
@@ -394,8 +472,11 @@ ${detail}`);
     const formats = AUDIO_FORMATS.map((f) => ({ ...f, disabled: !allowed({ ...options, kind: "audio", audio_format: f.value }) }));
     fillSelect(ui.audioFormat, formats, options.audio_format);
     options.audio_format = ui.audioFormat.value;
-    fillSelect(ui.bitrate, AUDIO_BITRATES, options.audio_bitrate);
-    options.audio_bitrate = ui.bitrate.value;
+    // A bitrate above the source's shows as the source's rate, which the helper lowers it to; the
+    // choice itself stays, so Save as default keeps it for videos with better sound
+    const bitrates = bitrateOptions();
+    const bitrateShown = bitrates.some((b) => b.value === options.audio_bitrate) ? options.audio_bitrate : bitrates[bitrates.length > 1 ? 1 : 0].value;
+    fillSelect(ui.bitrate, bitrates, bitrateShown);
     const lossless = options.audio_format !== "mp3";
     ui.bitrate.disabled = lossless;
     ui.bitrateHint.hidden = !lossless;
@@ -764,7 +845,15 @@ ${detail}`);
    * Save the panel's options as the default for one-click downloads.
    */
   async function saveDefault() {
-    const ok = await content.saveDefaults(currentOptions());
+    const options = currentOptions();
+    // A height that isn't a standard step (a widescreen 1076p) saves as the step above it, which
+    // -S res picks the same stream with; the stored settings hold standard steps only
+    const steps = QUALITIES.filter((s) => s.value !== "best").map((s) => Number(s.value));
+    if (options.quality !== "best" && !steps.includes(Number(options.quality))) {
+      const above = steps.filter((step) => step >= Number(options.quality));
+      options.quality = above.length ? String(Math.min(...above)) : "best";
+    }
+    const ok = await content.saveDefaults(options);
     if (state) setStatus(ok ? "Saved as default" : "Could not save the default", ok ? "success" : "error");
   }
 

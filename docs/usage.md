@@ -8,7 +8,7 @@ A split button sits next to Like (on Shorts, in the action bar).
 
 - **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
 - **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
-- **Otherwise the arrow** opens the panel: Video or Audio, quality (with size estimates), codec, container, MP3/M4A and bitrate, Max size, clip times, a [preset](#presets) beside the Video and Audio tabs, and an **Extras** row holding the [metadata](#metadata). **Save as default** changes what the main button does.
+- **Otherwise the arrow** opens the panel: Video or Audio, quality (every height the video has, with size estimates), codec, container, MP3/M4A and bitrate (never above what the video's own sound supports), Max size, clip times, a [preset](#presets) beside the Video and Audio tabs, and an **Extras** row holding the [metadata](#metadata). **Save as default** changes what the main button does.
 - **Played from a playlist** (a watch page with `&list=` in its address), the panel also has a **Download the whole playlist** link, which turns it into that playlist's panel (see [Playlists](#playlists)). Mixes don't have it, since they never end.
 - **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
 
@@ -16,7 +16,7 @@ The download runs in the helper, so you can leave the page or close the tab once
 
 ## Three-dot menu
 
-On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end (or the Right arrow key) unfolds the presets (Standard, Movie, Music / podcast and the rest), each with what it downloads under its name, to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
+On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item (with the red VidGrab icon, separate from YouTube's own Download). Clicking it downloads with your default options, whose name shows under the label. The chevron at its end (or the Right arrow key) unfolds the presets (Standard, Movie, Music, Podcast and Discord), each with what it downloads under its name, to download as one of them instead, and **More options...** opens the full download panel for that video. A notice in the bottom-left corner confirms a download and progress is in the popup.
 
 A playlist card's menu has **Download playlist...** instead, which opens the panel for the whole playlist. There is no one-click download for a whole list, so you always see how many videos it has and can pick a range. Mix cards get no item.
 
@@ -44,12 +44,13 @@ The **Preset**, beside the Video and Audio tabs in the panel, sets the whole dow
 
 | Preset | Download | Embeds |
 |---|---|---|
-| **Standard** | Video, best quality, any codec, MP4 | Nothing extra |
-| **Movie** | Video, best quality, any codec, MP4 | Tags, thumbnail, chapters, subtitles, dubbed audio |
-| **Music / podcast** | Audio, MP3 320 kbps | Tags, thumbnail, chapters |
-| **Video podcast** | Video, 1080p, H.264, MP4 | Tags, thumbnail, chapters, subtitles |
+| **Standard** | Video, best quality, any codec, MP4 | Tags, chapters |
+| **Movie** | Video, best quality, any codec, MKV (YouTube's own streams, untouched) | Tags, thumbnail, chapters, subtitles, dubbed audio |
+| **Music** | Audio, MP3 at the source's rate | Tags, thumbnail |
+| **Podcast** | Audio, MP3 128 kbps (lower if the source is) | Tags, thumbnail, chapters |
 | **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
-| **Phone** | Video, 1080p, H.264, MP4 | Tags, thumbnail |
+
+**Quality** lists every height the video has, such as 4320p (8K), 1072p for a widescreen film or 144p. **Bitrate** for MP3 stops at the step just above the video's own sound, usually 160 kbps on YouTube, since a higher one makes a bigger file that sounds no better. **Match source** picks that step for each video, and the helper lowers any higher saved choice to it.
 
 Changing anything by hand switches it to **Custom**. Standard is what a fresh install downloads; pick another as your default in [Options](options.md) or with **Save as default**.
 

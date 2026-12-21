@@ -302,9 +302,51 @@ func summaryTemplate(opts JobOptions) string {
 		return VideoSummaryTemplate
 	}
 	if opts.AudioFormat == "mp3" {
-		return "MP3, " + opts.AudioBitrate + " kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
+		return "MP3, " + mp3Bitrate(opts) + " kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
 	}
 	return "M4A, %(abr|?).0f kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"
+}
+
+// FallbackBitrate is the MP3 bitrate "source" encodes at when the source's own is unknown.
+const FallbackBitrate = "192"
+
+// bitrateSteps are the MP3 bitrates CapBitrate rounds a source up to, lowest first.
+var bitrateSteps = []int{96, 128, 160, 192, 256, 320}
+
+// CapBitrate returns the MP3 bitrate, in kbps, to encode at for requested (an AudioBitrates
+// value) given sourceABR, the source audio's bitrate in kbps (0 or less when unknown).
+//
+// The cap is the smallest step of bitrateSteps at or above the source, or 320 above that: a
+// 130 kbps source caps at 160, a 160 one at 160. Encoding above the cap only makes a bigger
+// file with nothing more in it. "source" becomes the cap and a number above it drops to it.
+// With the source unknown, "source" becomes FallbackBitrate and a number stays as asked.
+func CapBitrate(requested string, sourceABR float64) string {
+	if !(sourceABR > 0) {
+		if requested == BitrateSource {
+			return FallbackBitrate
+		}
+		return requested
+	}
+	limit := bitrateSteps[len(bitrateSteps)-1]
+	for _, step := range bitrateSteps {
+		if float64(step) >= sourceABR {
+			limit = step
+			break
+		}
+	}
+	if kbps, err := strconv.Atoi(requested); err == nil && kbps <= limit {
+		return requested
+	}
+	return strconv.Itoa(limit)
+}
+
+// mp3Bitrate is opts' MP3 bitrate for yt-dlp. The job resolves "source" first (CapBitrate);
+// one left unresolved encodes at FallbackBitrate rather than reaching --audio-quality.
+func mp3Bitrate(opts JobOptions) string {
+	if _, err := strconv.Atoi(opts.AudioBitrate); err != nil {
+		return FallbackBitrate
+	}
+	return opts.AudioBitrate
 }
 
 const (
@@ -448,7 +490,7 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 	if opts.Kind == "audio" {
 		switch {
 		case opts.AudioFormat == "mp3":
-			args = append(args, "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", opts.AudioBitrate+"K")
+			args = append(args, "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", mp3Bitrate(opts)+"K")
 		case ffmpeg:
 			// No --audio-quality here: a quality setting would force a re-encode of m4a sources
 			args = append(args, "-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a")
@@ -906,12 +948,15 @@ type InfoEntry struct {
 // Info is the /info response. ID, Title, Uploader and Duration pass yt-dlp's values through
 // unchanged (nil marshals as null). EntryCount and Entries are nil for a video.
 type Info struct {
-	Kind       string      `json:"kind"`
-	ID         any         `json:"id"`
-	Title      any         `json:"title"`
-	Uploader   any         `json:"uploader"`
-	Duration   any         `json:"duration"`
-	Qualities  []Quality   `json:"qualities"`
+	Kind      string    `json:"kind"`
+	ID        any       `json:"id"`
+	Title     any       `json:"title"`
+	Uploader  any       `json:"uploader"`
+	Duration  any       `json:"duration"`
+	Qualities []Quality `json:"qualities"`
+	// AudioABR is a video's best audio-only stream bitrate in kbps (SourceAudioABR), what an MP3
+	// at "source" is encoded at; nil when unknown and for a playlist
+	AudioABR   *float64    `json:"audio_abr,omitempty"`
 	EntryCount *int        `json:"entry_count"`
 	Entries    []InfoEntry `json:"entries"`
 	// Extras is what a video has to embed besides its streams; nil for a playlist
@@ -1073,6 +1118,9 @@ func SummariseInfo(raw map[string]any, kind string) Info {
 	if kind == KindVideo {
 		formats, _ := raw["formats"].([]any)
 		summary.Qualities = qualities(formats)
+		if abr := SourceAudioABR(raw); abr > 0 {
+			summary.AudioABR = &abr
+		}
 		summary.Extras = ExtrasOf(raw)
 		return summary
 	}
@@ -1097,6 +1145,28 @@ func SummariseInfo(raw map[string]any, kind string) Info {
 	return summary
 }
 
+// isAudioOnly reports whether a format is a sound-only stream: no video, a real audio codec.
+func isAudioOnly(format map[string]any) bool {
+	return format["vcodec"] == "none" && !isNoneCodec(format["acodec"])
+}
+
+// SourceAudioABR returns the highest "abr" (kbps) among the audio-only formats in raw, a
+// video's full yt-dlp JSON, or 0 when none reports one.
+func SourceAudioABR(raw map[string]any) float64 {
+	best := 0.0
+	formats, _ := raw["formats"].([]any)
+	for _, f := range formats {
+		format, ok := f.(map[string]any)
+		if !ok || !isAudioOnly(format) {
+			continue
+		}
+		if abr, ok := asNumber(format["abr"]); ok && abr > best {
+			best = abr
+		}
+	}
+	return best
+}
+
 // qualities groups video formats by resolution into Quality rows, highest first.
 //
 // The height is the shorter side, the same measure yt-dlp's -S res:N sorts by, so a vertical
@@ -1110,7 +1180,7 @@ func qualities(formats []any) []Quality {
 	}
 	audioSize := 0.0
 	for _, f := range maps {
-		if f["vcodec"] == "none" && !isNoneCodec(f["acodec"]) {
+		if isAudioOnly(f) {
 			audioSize = math.Max(audioSize, sizeOf(f))
 		}
 	}

@@ -3,7 +3,7 @@ var YTDL = globalThis.YTDL || (globalThis.YTDL = {});
 
 YTDL.constants = (function () {
   // Bump when a stored value needs migrating; see mergeSettings
-  const SETTINGS_VERSION = 3;
+  const SETTINGS_VERSION = 4;
 
   const DEFAULT_SETTINGS = Object.freeze({
     version: SETTINGS_VERSION,
@@ -13,13 +13,14 @@ YTDL.constants = (function () {
       codec: "any",
       container: "mp4",
       audio_format: "mp3",
-      audio_bitrate: "192",
+      // "source" is the highest step the video's own sound supports; see AUDIO_BITRATES
+      audio_bitrate: "source",
       // Target file size in MB for video (0 = no limit); see MAX_SIZES
       max_size_mb: 0,
-      // What gets embedded besides the streams; see METADATA
-      embed_tags: false,
+      // What gets embedded besides the streams; see METADATA. Tags and chapters make it Standard
+      embed_tags: true,
       embed_thumbnail: false,
-      embed_chapters: false,
+      embed_chapters: true,
       embed_subs: false,
       embed_dubs: false,
     }),
@@ -57,12 +58,15 @@ YTDL.constants = (function () {
 
   const QUALITIES = [
     {value: "best", label: "Best available"},
+    {value: "4320", label: "4320p (8K)"},
     {value: "2160", label: "2160p (4K)"},
     {value: "1440", label: "1440p"},
     {value: "1080", label: "1080p"},
     {value: "720", label: "720p"},
     {value: "480", label: "480p"},
     {value: "360", label: "360p"},
+    {value: "240", label: "240p"},
+    {value: "144", label: "144p"},
   ];
 
   const CODECS = [
@@ -89,11 +93,33 @@ YTDL.constants = (function () {
     {value: "m4a", label: "M4A"},
   ];
 
+  // MP3 bitrates. YouTube's sound is mostly 130-160 kbps Opus or AAC, and an MP3 above the source
+  // is bigger without sounding better, so the helper lowers any choice to the smallest step at or
+  // above the source (see bitrateCap). "source" asks for that step outright.
+  const BITRATE_SOURCE = "source";
   const AUDIO_BITRATES = [
+    {value: BITRATE_SOURCE, label: "Match source"},
     {value: "320", label: "320 kbps"},
+    {value: "256", label: "256 kbps"},
     {value: "192", label: "192 kbps"},
+    {value: "160", label: "160 kbps"},
     {value: "128", label: "128 kbps"},
+    {value: "96", label: "96 kbps"},
   ];
+
+  /**
+   * The highest MP3 bitrate worth offering for a source: the smallest step at or above its
+   * bitrate, so a 130 kbps Opus track gets 160 and nothing above. Matches the helper's CapBitrate.
+   * @param {unknown} abr - The source's audio bitrate in kbps, from /info's audio_abr.
+   * @returns {number} The cap in kbps, or 0 when the source's bitrate is unknown.
+   */
+  function bitrateCap(abr) {
+    const n = Number(abr);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const steps = AUDIO_BITRATES.filter((b) => b.value !== BITRATE_SOURCE).map((b) => Number(b.value));
+    const above = steps.filter((step) => step >= n);
+    return above.length ? Math.min(...above) : Math.max(...steps);
+  }
 
   // Max size presets, a ladder of common upload limits: 10 MB free GitHub and many forums, 20 MB
   // Discord's free limit (since August 2026), 25 MB Gmail and Outlook, 50 MB Discord Nitro Basic,
@@ -165,11 +191,11 @@ YTDL.constants = (function () {
   const HELPER_MISSING_ERROR = "VidGrab helper not installed";
   const HELPER_MISSING_DETAIL = "Download the VidGrab helper and run it once";
 
-  // Oldest helper this add-on fully works with (2.13.0 added the dubbed audio choice). Raise it
-  // when the add-on starts relying on something a newer helper adds. It isn't the add-on's own
-  // version: every release rebuilds the helper, so that would ask for a reinstall on every
-  // add-on-only patch.
-  const MIN_HELPER_VERSION = "2.14.0";
+  // Oldest helper this add-on fully works with (2.15.0 accepts any height as the quality, the
+  // "source" and new MP3 bitrates, and reports audio_abr). Raise it when the add-on starts
+  // relying on something a newer helper adds. It isn't the add-on's own version: every release
+  // rebuilds the helper, so that would ask for a reinstall on every add-on-only patch.
+  const MIN_HELPER_VERSION = "2.15.0";
 
   /**
    * Report whether a running helper is older than {@link MIN_HELPER_VERSION}. A version that isn't
@@ -235,19 +261,20 @@ YTDL.constants = (function () {
     audio: ["audio_format", "audio_bitrate"],
   });
 
-  // Ready-made downloads for the Preset select in the panel and on the options page. Standard is
-  // DEFAULT_SETTINGS.defaults, so a fresh install shows it. Discord's "any" codec is H.264, since
-  // a max size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the
-  // select shows when the choices match no preset.
+  // Ready-made downloads for the Preset select in the panel and on the options page, each
+  // embedding only what its use needs. Standard is DEFAULT_SETTINGS.defaults, so a fresh install
+  // shows it. Movie is MKV so YouTube's VP9/AV1 and Opus streams are kept as they are (MP4
+  // prefers AAC sound). Music and Podcast never go above the source's bitrate; Music has no
+  // chapters, which music players ignore in an MP3. Discord's "any" codec is H.264, since a max
+  // size narrows the codecs to SIZED_CODECS. "custom" has no options: it is what the select shows
+  // when the choices match no preset.
   const PRESET_CUSTOM = "custom";
-  const ALL_EMBEDS = ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs"];
   const DOWNLOAD_PRESETS = Object.freeze([
-    {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: []},
-    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: [...ALL_EMBEDS, "embed_dubs"]},
-    {value: "music", label: "Music / podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "320"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
-    {value: "video_podcast", label: "Video podcast", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ALL_EMBEDS},
+    {value: "standard", label: "Standard", options: {kind: "video", quality: "best", codec: "any", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_chapters"]},
+    {value: "movie", label: "Movie", options: {kind: "video", quality: "best", codec: "any", container: "mkv", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters", "embed_subs", "embed_dubs"]},
+    {value: "music", label: "Music", options: {kind: "audio", audio_format: "mp3", audio_bitrate: BITRATE_SOURCE}, embeds: ["embed_tags", "embed_thumbnail"]},
+    {value: "podcast", label: "Podcast", options: {kind: "audio", audio_format: "mp3", audio_bitrate: "128"}, embeds: ["embed_tags", "embed_thumbnail", "embed_chapters"]},
     {value: "discord", label: "Discord", options: {kind: "video", quality: "1080", codec: "any", container: "mp4", max_size_mb: 20}, embeds: []},
-    {value: "phone", label: "Phone", options: {kind: "video", quality: "1080", codec: "h264", container: "mp4", max_size_mb: 0}, embeds: ["embed_tags", "embed_thumbnail"]},
     {value: PRESET_CUSTOM, label: "Custom", options: null, embeds: []},
   ]);
 
@@ -350,7 +377,8 @@ YTDL.constants = (function () {
   function streamsText(o) {
     if (o.kind === "audio") {
       const fmt = String(o.audio_format || "").toUpperCase();
-      return o.audio_format === "mp3" ? `${fmt} ${o.audio_bitrate} kbps` : fmt;
+      if (o.audio_format !== "mp3") return fmt;
+      return o.audio_bitrate === BITRATE_SOURCE ? `${fmt} source rate` : `${fmt} ${o.audio_bitrate} kbps`;
     }
     const size = Number(o.max_size_mb) > 0 ? Number(o.max_size_mb) : 0;
     const codec = size && o.codec !== "av1" ? "" : CODEC_NAMES[o.codec] || "";
@@ -515,6 +543,20 @@ YTDL.constants = (function () {
   }
 
   /**
+   * Move saved defaults from before version 4 that were exactly the old Standard (best, any
+   * codec, MP4, no max size, no embeds) onto the new Standard, which adds tags and chapters.
+   * @param {object} defaults - The stored defaults.
+   * @param {number} storedVersion - The stored settings version.
+   * @returns {object} The defaults, with tags and chapters on when they were the old Standard.
+   */
+  function withNewStandard(defaults, storedVersion) {
+    if (storedVersion >= 4) return defaults;
+    const d = defaults;
+    const oldStandard = d.kind === "video" && d.quality === "best" && d.codec === "any" && d.container === "mp4" && !(Number(d.max_size_mb) > 0) && METADATA.every(({key}) => d[key] !== true);
+    return oldStandard ? {...d, embed_tags: true, embed_chapters: true} : defaults;
+  }
+
+  /**
    * Merge a stored settings object over {@link DEFAULT_SETTINGS}. `defaults` and
    * `selectors` merge key by key; unknown or invalid values fall back to the default
    * so a corrupted store never reaches the backend.
@@ -526,17 +568,21 @@ YTDL.constants = (function () {
    *
    * Version 3 adds the file settings (file_exists, number_prefix, download_dir). Older settings
    * have none, so they take the defaults and need no other change.
+   *
+   * Version 4 adds tags and chapters to Standard. A default saved before then that was exactly
+   * the old Standard (best, any codec, MP4, no max size, nothing embedded) moves to the new one,
+   * so it still shows as Standard; any other saved default is a choice and stays.
    * @param {unknown} stored - Value read from storage.local (may be undefined).
    * @returns {object} A complete, validated settings object.
    */
   function mergeSettings(stored) {
     const src = isObject(stored) ? stored : {};
     const d = DEFAULT_SETTINGS;
-    const sd = isObject(src.defaults) ? src.defaults : {};
+    const storedVersion = Number.isInteger(src.version) ? src.version : 1;
+    const sd = withNewStandard(isObject(src.defaults) ? src.defaults : {}, storedVersion);
     const ss = isObject(src.selectors) ? src.selectors : {};
     const text = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
     const bool = (value, fallback) => (typeof value === "boolean" ? value : fallback);
-    const storedVersion = Number.isInteger(src.version) ? src.version : 1;
     const insertion = storedVersion < 2 && ss.watchInsertion === "first" ? "last" : ss.watchInsertion;
 
     return {
@@ -580,6 +626,8 @@ YTDL.constants = (function () {
     CONTAINERS,
     AUDIO_FORMATS,
     AUDIO_BITRATES,
+    BITRATE_SOURCE,
+    bitrateCap,
     MAX_SIZES,
     MAX_SIZE_CUSTOM,
     WATCH_INSERTIONS,

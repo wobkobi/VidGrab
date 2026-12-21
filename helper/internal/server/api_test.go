@@ -796,7 +796,7 @@ func TestCreateJobsRejectsBadInput(t *testing.T) {
 	cases := []any{
 		map[string]any{"url": "https://example.com/x"},
 		map[string]any{"url": playlistURL, "items": "3-1"},
-		map[string]any{"url": videoURL, "options": map[string]any{"quality": "999"}},
+		map[string]any{"url": videoURL, "options": map[string]any{"quality": "4321"}},
 		map[string]any{"url": videoURL, "options": map[string]any{"kind": "gif"}},
 		map[string]any{"url": videoURL, "options": map[string]any{"audio_bitrate": "64"}},
 		map[string]any{"url": videoURL, "options": map[string]any{"max_size_mb": 4001}},

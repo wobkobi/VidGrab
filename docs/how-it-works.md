@@ -56,7 +56,8 @@ Rough file sizes per 10 minutes of video (4K is often 1 GB or more). The panel s
 | 720p (H.264) | 100 to 180 MB |
 | 720p (VP9/AV1) | 50 to 100 MB |
 | MP3 128 kbps | about 10 MB |
-| MP3 320 kbps | about 24 MB |
+| MP3 160 kbps (YouTube's usual source rate) | about 12 MB |
+| M4A (YouTube's own AAC, no re-encode) | about 10 MB |
 
 ## Where the helper gets its tools
 

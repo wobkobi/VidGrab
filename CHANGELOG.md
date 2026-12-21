@@ -5,6 +5,32 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.15.0] - 2026-12-21
+
+### Added
+
+- **Panel:** Quality lists every height the video has, including 4320p (8K), 240p, 144p and
+  widescreen heights such as 1072p, each with its size estimate. A 1072p film still matches a
+  1080p default or preset. Options offers 4320p, 240p and 144p too.
+- **Panel:** MP3 bitrate stops at the step just above the video's own sound (usually 160 kbps on
+  YouTube), with that step marked as the source. New Match source choice picks it for each video,
+  and 256, 160 and 96 kbps join the list.
+- **Presets:** Podcast downloads an MP3 at 128 kbps with tags, cover and chapters.
+- **Helper:** `/info` reports `audio_abr`, the source's audio bitrate. Jobs take any whole height
+  from 144 to 4320 as the quality and `source`, 256, 160 or 96 as the MP3 bitrate.
+
+### Changed
+
+- **Helper:** An MP3 never goes above the source's bitrate: any higher choice, including one from
+  the one-click button or a playlist, is lowered to the source's step. The popup shows the rate it
+  was encoded at. Needs helper 2.15.0, so the popup asks older helpers to update.
+- **Presets:** Each embeds only what its use needs. Standard adds tags and chapters, Movie saves
+  MKV so YouTube's own VP9/AV1 video and Opus sound are kept untouched, and Music is an MP3 at the
+  source's rate with tags and cover (it was MP3 320 kbps with chapters). Phone and Video podcast
+  are gone; a default that matched one now shows as Custom and downloads the same way.
+- **Options:** The default download embeds tags and chapters and uses Match source for MP3. A
+  saved default that was the old Standard moves to the new one.
+
 ## [2.14.2] - 2026-12-19
 
 ### Changed

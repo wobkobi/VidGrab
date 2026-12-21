@@ -1,4 +1,4 @@
-// Request and settings models; every option is an enum or a bounded number.
+// Request and settings models; every option is an enum, a video height or a bounded number.
 //
 // The decoders are lax about the shapes the API takes: unknown fields are ignored, and every
 // problem is collected with its location so the "Invalid request" detail lists them all.
@@ -23,14 +23,29 @@ const MaxProgressiveHeight = 720
 // "3.0" (a zero fractional part) also counts as an integer string
 var intStringRe = regexp.MustCompile(`^[+-]?[0-9]+(\.0*)?$`)
 
-// Enum values, in the order error messages list them.
+// The video heights a quality option may ask for besides "best": the add-on sends whatever
+// heights /info reported, so any whole number in this range is accepted, not only Qualities.
+const (
+	MinQualityHeight = 144
+	MaxQualityHeight = 4320
+)
+
+// BitrateSource is the AudioBitrate that encodes an MP3 at the source audio's own rate (see
+// CapBitrate).
+const BitrateSource = "source"
+
+// qualityMessage is the error for a quality that is neither "best" nor a height in range.
+var qualityMessage = fmt.Sprintf("Input should be 'best' or a whole number from %d to %d", MinQualityHeight, MaxQualityHeight)
+
+// Enum values, in the order error messages list them. Qualities are the usual heights, kept
+// for tests; ValidQuality decides what a request may send.
 var (
 	Kinds         = []string{"video", "audio"}
-	Qualities     = []string{"best", "2160", "1440", "1080", "720", "480", "360"}
+	Qualities     = []string{"best", "4320", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
 	Codecs        = []string{"any", "h264", "vp9", "av1"}
 	Containers    = []string{"mp4", "mkv"}
 	AudioFormats  = []string{"mp3", "m4a"}
-	AudioBitrates = []string{"320", "192", "128"}
+	AudioBitrates = []string{BitrateSource, "320", "256", "192", "160", "128", "96"}
 	// FileExistsPolicies are the JobOptions.FileExists choices
 	FileExistsPolicies = []string{FileExistsAsk, FileExistsSkip, FileExistsReplace, FileExistsKeep}
 	// ResolveActions are what POST /jobs/{id}/resolve can decide for a waiting job
@@ -202,7 +217,7 @@ type SettingsUpdate struct {
 
 // DefaultJobOptions returns the options used for any field the request leaves out.
 func DefaultJobOptions() JobOptions {
-	return JobOptions{Kind: "video", Quality: "best", Codec: "any", Container: "mp4", AudioFormat: "mp3", AudioBitrate: "192",
+	return JobOptions{Kind: "video", Quality: "best", Codec: "any", Container: "mp4", AudioFormat: "mp3", AudioBitrate: BitrateSource,
 		FileExists: FileExistsKeep}
 }
 
@@ -306,6 +321,30 @@ func literalMessage(allowed []string) string {
 	return "Input should be " + strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
+// ValidQuality reports whether quality is "best" or a height from MinQualityHeight to
+// MaxQualityHeight written plainly ("1072", not "01072" or "+1072"), so the -S res:N sort key
+// gets it as is.
+func ValidQuality(quality string) bool {
+	if quality == "best" {
+		return true
+	}
+	height, err := strconv.Atoi(quality)
+	return err == nil && strconv.Itoa(height) == quality && height >= MinQualityHeight && height <= MaxQualityHeight
+}
+
+// accepts is what a string option field takes, with the error shown for anything else.
+type accepts struct {
+	valid func(string) bool
+	msg   string
+}
+
+// oneOf accepts exactly the values in list.
+func oneOf(list []string) accepts {
+	return accepts{valid: func(s string) bool { return contains(list, s) }, msg: literalMessage(list)}
+}
+
+var anyQuality = accepts{valid: ValidQuality, msg: qualityMessage}
+
 func contains(list []string, value string) bool {
 	for _, item := range list {
 		if item == value {
@@ -326,18 +365,18 @@ func (o JobOptions) Validate() error {
 func (o JobOptions) check(v *validator, loc []string) {
 	for _, f := range []struct {
 		name, value string
-		allowed     []string
+		allowed     accepts
 	}{
-		{"kind", o.Kind, Kinds},
-		{"quality", o.Quality, Qualities},
-		{"codec", o.Codec, Codecs},
-		{"container", o.Container, Containers},
-		{"audio_format", o.AudioFormat, AudioFormats},
-		{"audio_bitrate", o.AudioBitrate, AudioBitrates},
-		{"file_exists", o.FileExists, FileExistsPolicies},
+		{"kind", o.Kind, oneOf(Kinds)},
+		{"quality", o.Quality, anyQuality},
+		{"codec", o.Codec, oneOf(Codecs)},
+		{"container", o.Container, oneOf(Containers)},
+		{"audio_format", o.AudioFormat, oneOf(AudioFormats)},
+		{"audio_bitrate", o.AudioBitrate, oneOf(AudioBitrates)},
+		{"file_exists", o.FileExists, oneOf(FileExistsPolicies)},
 	} {
-		if !contains(f.allowed, f.value) {
-			v.add(at(loc, f.name), literalMessage(f.allowed))
+		if !f.allowed.valid(f.value) {
+			v.add(at(loc, f.name), f.allowed.msg)
 		}
 	}
 	checkBounds(v, at(loc, "max_size_mb"), float64(o.MaxSizeMB), 0, MaxSizeLimitMB)
@@ -438,21 +477,21 @@ func jsonErrorPos(data []byte, dec *json.Decoder, err error) int {
 
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
-// decodeLiteral reads an enum field. With intToString set, a JSON integer such as 1080 becomes
-// "1080" first, so quality and audio_bitrate accept either form.
-func decodeLiteral(v *validator, loc []string, raw json.RawMessage, allowed []string, intToString bool) (string, bool) {
+// decodeLiteral reads a string option field. With intToString set, a JSON integer such as 1080
+// becomes "1080" first, so quality and audio_bitrate accept either form.
+func decodeLiteral(v *validator, loc []string, raw json.RawMessage, allowed accepts, intToString bool) (string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) != nil {
 		var n json.Number
 		text := string(bytes.TrimSpace(raw))
 		if !intToString || json.Unmarshal(raw, &n) != nil || strings.ContainsAny(text, ".eE") {
-			v.add(loc, literalMessage(allowed))
+			v.add(loc, allowed.msg)
 			return "", false
 		}
 		s = text
 	}
-	if !contains(allowed, s) {
-		v.add(loc, literalMessage(allowed))
+	if !allowed.valid(s) {
+		v.add(loc, allowed.msg)
 		return "", false
 	}
 	return s, true
@@ -566,16 +605,16 @@ func decodeJobOptions(v *validator, loc []string, raw json.RawMessage) JobOption
 	for _, f := range []struct {
 		name        string
 		target      *string
-		allowed     []string
+		allowed     accepts
 		intToString bool
 	}{
-		{"kind", &opts.Kind, Kinds, false},
-		{"quality", &opts.Quality, Qualities, true},
-		{"codec", &opts.Codec, Codecs, false},
-		{"container", &opts.Container, Containers, false},
-		{"audio_format", &opts.AudioFormat, AudioFormats, false},
-		{"audio_bitrate", &opts.AudioBitrate, AudioBitrates, true},
-		{"file_exists", &opts.FileExists, FileExistsPolicies, false},
+		{"kind", &opts.Kind, oneOf(Kinds), false},
+		{"quality", &opts.Quality, anyQuality, true},
+		{"codec", &opts.Codec, oneOf(Codecs), false},
+		{"container", &opts.Container, oneOf(Containers), false},
+		{"audio_format", &opts.AudioFormat, oneOf(AudioFormats), false},
+		{"audio_bitrate", &opts.AudioBitrate, oneOf(AudioBitrates), true},
+		{"file_exists", &opts.FileExists, oneOf(FileExistsPolicies), false},
 	} {
 		if value, present := fields[f.name]; present {
 			if s, ok := decodeLiteral(v, at(loc, f.name), value, f.allowed, f.intToString); ok {
@@ -680,7 +719,7 @@ func DecodeResolveRequest(data []byte) (string, error) {
 	action := ""
 	if raw, present := fields["action"]; !present {
 		v.add([]string{"body", "action"}, "Field required")
-	} else if s, ok := decodeLiteral(&v, []string{"body", "action"}, raw, ResolveActions, false); ok {
+	} else if s, ok := decodeLiteral(&v, []string{"body", "action"}, raw, oneOf(ResolveActions), false); ok {
 		action = s
 	}
 	if err := v.err(); err != nil {

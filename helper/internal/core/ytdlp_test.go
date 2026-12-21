@@ -124,8 +124,13 @@ func TestAudioArgsEveryCombination(t *testing.T) {
 			if slices.Contains(args, "--merge-output-format") || slices.Contains(args, "-S") {
 				t.Errorf("%s: video-only flags present", name)
 			}
+			// The job resolves "source" first; one that reaches BuildArgs takes the fallback
+			want := bitrate
+			if bitrate == BitrateSource {
+				want = FallbackBitrate
+			}
 			if format == "mp3" {
-				if valueAfter(t, args, "-f") != "ba/b" || valueAfter(t, args, "--audio-quality") != bitrate+"K" {
+				if valueAfter(t, args, "-f") != "ba/b" || valueAfter(t, args, "--audio-quality") != want+"K" {
 					t.Errorf("%s: mp3 args wrong: %v", name, args)
 				}
 			} else if valueAfter(t, args, "-f") != "ba[ext=m4a]/ba/b" || slices.Contains(args, "--audio-quality") {
@@ -229,6 +234,8 @@ func TestSummaryPerKind(t *testing.T) {
 		{DefaultJobOptions(), VideoSummaryTemplate},
 		{options(map[string]string{"kind": "audio", "audio_format": "mp3", "audio_bitrate": "320"}),
 			"MP3, 320 kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"},
+		{options(map[string]string{"kind": "audio", "audio_format": "mp3", "audio_bitrate": "source"}),
+			"MP3, " + FallbackBitrate + " kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"},
 		{options(map[string]string{"kind": "audio", "audio_format": "m4a"}), "M4A, %(abr|?).0f kbps, %(asr|?)s Hz, %(audio_channels|?)s ch"},
 	}
 	for _, c := range cases {
@@ -610,9 +617,9 @@ const videoRaw = `{
 	"id": "jNQXAC9IVRw", "title": "Me at the zoo", "uploader": "jawed", "duration": 19,
 	"formats": [
 		{"format_id": "sb0", "vcodec": "none", "acodec": "none", "ext": "mhtml"},
-		{"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "filesize": 300},
-		{"format_id": "251", "vcodec": "none", "acodec": "opus", "filesize_approx": 250},
-		{"format_id": "18", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360, "filesize": 900},
+		{"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "filesize": 300, "abr": 129.5},
+		{"format_id": "251", "vcodec": "none", "acodec": "opus", "filesize_approx": 250, "abr": 135.25},
+		{"format_id": "18", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360, "filesize": 900, "abr": 160},
 		{"format_id": "134", "vcodec": "avc1.4d401e", "acodec": "none", "height": 360, "filesize": 700},
 		{"format_id": "243", "vcodec": "vp9", "acodec": "none", "height": 360},
 		{"format_id": "160", "vcodec": "avc1.4d400c", "acodec": "none", "height": 144, "filesize": 100},
@@ -633,6 +640,73 @@ func TestSummariseVideo(t *testing.T) {
 	full, _ := json.Marshal(summary)
 	if !strings.Contains(string(full), `"duration":19,`) || !strings.Contains(string(full), `"entry_count":null,"entries":null`) {
 		t.Errorf("json %s", full)
+	}
+	// Only audio-only streams count: the progressive 160 kbps one is left out
+	if !strings.Contains(string(full), `"audio_abr":135.25,`) {
+		t.Errorf("audio_abr missing from %s", full)
+	}
+}
+
+func TestSummariseAudioABRUnknown(t *testing.T) {
+	raw := decodeRaw(t, `{"id": "abcdefghijk", "formats": [
+		{"vcodec": "none", "acodec": "opus"},
+		{"vcodec": "none", "acodec": "none", "abr": 300},
+		{"vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360, "abr": 96}
+	]}`)
+	summary := SummariseInfo(raw, KindVideo)
+	full, _ := json.Marshal(summary)
+	if summary.AudioABR != nil || strings.Contains(string(full), "audio_abr") {
+		t.Fatalf("audio_abr set without a known audio bitrate: %s", full)
+	}
+	if got := SourceAudioABR(raw); got != 0 {
+		t.Fatalf("SourceAudioABR = %v", got)
+	}
+}
+
+func TestCapBitrate(t *testing.T) {
+	cases := []struct {
+		requested string
+		source    float64
+		want      string
+	}{
+		{"source", 130, "160"},
+		{"source", 160, "160"},
+		{"source", 160.01, "192"},
+		{"source", 256, "256"},
+		{"source", 400, "320"},
+		{"source", 48, "96"},
+		{"320", 130, "160"},
+		{"256", 129.5, "160"},
+		{"128", 130, "128"},
+		{"160", 130, "160"},
+		{"96", 400, "96"},
+		{"320", 400, "320"},
+		// Unknown source: "source" takes the fallback, a number stays as asked
+		{"source", 0, FallbackBitrate},
+		{"source", -1, FallbackBitrate},
+		{"320", 0, "320"},
+		{"96", 0, "96"},
+	}
+	for _, c := range cases {
+		if got := CapBitrate(c.requested, c.source); got != c.want {
+			t.Errorf("CapBitrate(%q, %v) = %q, want %q", c.requested, c.source, got, c.want)
+		}
+	}
+}
+
+// A height /info reported that is not one of the usual steps reaches the sort key as is.
+func TestVideoArgsAnyHeight(t *testing.T) {
+	for _, quality := range []string{"1072", "800", "4320", "144"} {
+		args := BuildArgs(options(map[string]string{"quality": quality}), testURL, testOut, false, 4, true, testTools)
+		if got := strings.Split(valueAfter(t, args, "-S"), ",")[0]; got != "res:"+quality {
+			t.Errorf("%s: sort key %q", quality, got)
+		}
+	}
+	if !NeedsFfmpeg(options(map[string]string{"quality": "1072"})) || NeedsFfmpeg(options(map[string]string{"quality": "700"})) {
+		t.Error("NeedsFfmpeg wrong for an in-between height")
+	}
+	if QualityCap("1072") != 1072 {
+		t.Error("QualityCap wrong for an in-between height")
 	}
 }
 
