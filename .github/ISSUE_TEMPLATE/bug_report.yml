@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [Troubleshooting](https://github.com/wobkobi/VidGrab#troubleshooting) first: "helper not installed", HTTP 403 and "Requested format is not available" usually have a quick fix there.
+        Check [Troubleshooting](https://github.com/wobkobi/VidGrab/blob/main/docs/troubleshooting.md) first: "helper not installed", HTTP 403 and "Requested format is not available" usually have a quick fix there.
   - type: textarea
     id: description
     attributes:

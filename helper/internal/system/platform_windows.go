@@ -2,6 +2,7 @@ package system
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,4 +214,23 @@ func AllowForeground() error {
 		return err
 	}
 	return nil
+}
+
+// FillAnswer writes text after prompt on the line above the cursor, where the user has just
+// pressed Enter without typing anything. It does nothing unless both input and output are a
+// console: piped input isn't echoed, so the cursor would still be on the prompt's own line.
+func FillAnswer(prompt, text string) {
+	in, out := windows.Handle(os.Stdin.Fd()), windows.Handle(os.Stdout.Fd())
+	var mode uint32
+	var info windows.ConsoleScreenBufferInfo
+	if windows.GetConsoleMode(in, &mode) != nil || windows.GetConsoleScreenBufferInfo(out, &info) != nil {
+		return
+	}
+	at := windows.Coord{X: int16(len(prompt)), Y: info.CursorPosition.Y - 1}
+	if at.Y < 0 || int(at.X)+len(text) > int(info.Size.X) {
+		return
+	}
+	if windows.SetConsoleCursorPosition(out, at) == nil {
+		fmt.Println(text)
+	}
 }

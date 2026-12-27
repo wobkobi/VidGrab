@@ -46,10 +46,12 @@ Usage:
   vidgrab install              install for the current user and register with Firefox
   vidgrab uninstall            stop the helper and remove everything it installed
 
-Install and uninstall wait for Enter when run in their own window; --quiet skips that.
   vidgrab serve [--idle-timeout N]
                                run the local server (exit after N idle seconds; 0 = never)
   vidgrab version              print the version
+
+Install says what it will do and asks before changing anything. Install and uninstall wait
+for Enter at the end when run in their own window. --quiet skips the question and the wait.
 `
 
 // classify picks the mode from the arguments after the program name.
@@ -84,7 +86,7 @@ func main() {
 	case modeServe:
 		os.Exit(runServe(args[1:]))
 	case modeInstall, modeDoubleClick:
-		os.Exit(pauseIfOwnConsole(runInstall(), args))
+		os.Exit(pauseIfOwnConsole(runInstall(args), args))
 	case modeUninstall:
 		os.Exit(pauseIfOwnConsole(runUninstall(), args))
 	case modeVersion:
@@ -95,14 +97,22 @@ func main() {
 	}
 }
 
+// stdin is shared by every prompt, so input one of them buffered isn't lost to the next.
+var stdin = bufio.NewReader(os.Stdin)
+
+// quiet reports whether args ask for a run without prompts.
+func quiet(args []string) bool {
+	return slices.Contains(args, "--quiet")
+}
+
 // pauseIfOwnConsole waits for Enter before returning code when Windows opened a console window
 // just for this run (a double-click, or Uninstall in Settings > Apps), so the result stays on
 // screen instead of the window vanishing. "--quiet" anywhere in args skips the pause.
 func pauseIfOwnConsole(code int, args []string) int {
-	if !slices.Contains(args, "--quiet") && system.OwnsConsole() {
+	if !quiet(args) && system.OwnsConsole() {
 		fmt.Println()
 		fmt.Println("Press Enter to close")
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		_, _ = stdin.ReadString('\n')
 	}
 	return code
 }
@@ -114,10 +124,123 @@ func printDetails(report system.Report) {
 	}
 }
 
-// runInstall copies this binary into the install folder, registers it with Firefox and in
-// Settings > Apps, then starts the server so yt-dlp and ffmpeg download straight away.
-func runInstall() int {
-	fmt.Printf("VidGrab helper %s\n\n", version)
+// answer is what confirm got back.
+type answer int
+
+const (
+	answerNone answer = iota // the input ended without an answer, as in a script
+	answerYes
+	answerNo
+)
+
+// confirm asks question on out until in gives a yes or a no. Enter alone is a yes, and fill
+// then puts the "Y" it stood for after the prompt.
+func confirm(in *bufio.Reader, out io.Writer, question string, fill func(prompt, text string)) answer {
+	prompt := question + " [Y/n] "
+	for {
+		fmt.Fprint(out, prompt)
+		line, err := in.ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
+			return answerYes
+		case "n", "no":
+			return answerNo
+		case "":
+			if err == nil {
+				fill(prompt, "Y")
+				return answerYes
+			}
+		}
+		if err != nil {
+			return answerNone
+		}
+	}
+}
+
+// toolPurpose says what each downloaded tool is for, in the installer's words.
+var toolPurpose = map[string]string{
+	"yt-dlp": "fetches the videos",
+	"ffmpeg": "joins and converts video and audio",
+	"Deno":   "yt-dlp needs it for YouTube",
+}
+
+// installPrompt returns what installing version would do and the question to ask about it. A
+// first install gets the full story; an upgrade only what changes.
+func installPrompt(version string, p system.Preview) (text, question string) {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	line("Free and open source: %s", system.AppURL)
+	line("")
+	if p.Installed {
+		switch p.InstalledVersion {
+		case "":
+			line("This will replace the installed VidGrab helper in %s", p.Dir)
+		case version:
+			line("This will reinstall VidGrab helper %s in %s", version, p.Dir)
+		default:
+			line("This will replace VidGrab helper %s in %s", p.InstalledVersion, p.Dir)
+		}
+		line("The running helper is stopped first, so let any downloads finish.")
+		if len(p.Missing) > 0 {
+			line("")
+			line("It also installs:")
+			line("")
+		}
+	} else {
+		line("Nothing has been installed yet. If you continue, this installs:")
+		line("")
+		line("  %-14s  %s", "VidGrab helper", "runs the downloads for the Firefox add-on")
+	}
+
+	var names []string
+	mb := 0
+	for _, tool := range p.Missing {
+		line("  %-14s  %s", tool.Name, toolPurpose[tool.Name])
+		names = append(names, tool.Name)
+		mb += tool.MB
+	}
+	if n := len(names); n > 0 {
+		list, verb := names[0], "is"
+		if n > 1 {
+			list, verb = strings.Join(names[:n-1], ", ")+" and "+names[n-1], "are"
+		}
+		line("")
+		// The sizes are rough, so the total is rounded to the nearest 10
+		line("%s %s downloaded from GitHub (about %d MB)", list, verb, (mb+5)/10*10)
+		line("and checked against the published checksums.")
+	}
+	if p.Installed {
+		return b.String(), "Continue?"
+	}
+	line("")
+	line("  - Everything goes in %s", p.Dir)
+	line("  - No admin rights needed; only your Windows account is changed")
+	line("  - Firefox starts the helper when it's needed, not Windows at startup")
+	line("  - Uninstall any time from Settings > Apps")
+	return b.String(), "Install now?"
+}
+
+// runInstall says what it will do and asks first (unless args hold "--quiet"), then copies this
+// binary into the install folder, registers it with Firefox and in Settings > Apps, and starts
+// the server so yt-dlp and ffmpeg download straight away.
+func runInstall(args []string) int {
+	fmt.Printf("VidGrab helper %s\n", version)
+	if !quiet(args) {
+		text, question := installPrompt(version, system.PreviewInstall())
+		fmt.Println(text)
+		switch confirm(stdin, os.Stdout, question, system.FillAnswer) {
+		case answerNo:
+			fmt.Println()
+			fmt.Println("Cancelled, nothing was changed.")
+			return 1
+		case answerNone:
+			fmt.Println()
+			fmt.Println("No answer, so nothing was changed. To install without the question, run")
+			fmt.Println("this program with: install --quiet")
+			return 1
+		}
+	}
+	fmt.Println()
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Could not find this program's path: %v\n", err)
