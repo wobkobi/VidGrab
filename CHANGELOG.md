@@ -9,8 +9,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **Downloads:** An audio file's cover is square, cropped from the middle of the video's 16:9
-  thumbnail, and a small JPEG instead of a large PNG. Videos keep the full thumbnail.
+- **Downloads:** An audio file's cover is a small JPEG instead of a large PNG. A YouTube Music
+  track's cover is cropped to its square album art, without the coloured bars YouTube pads it
+  with; a music video's cover keeps the whole frame, so nothing is cut off. Videos keep the full
+  thumbnail.
 - **Downloads:** An audio file whose source names no artist and whose title reads
   "Artist - Title" is tagged with that artist and title. The filename keeps the whole title.
 - **Downloads:** Every file keeps its source link in its tags, even with Tags off, so the link
