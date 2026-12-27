@@ -104,8 +104,8 @@ type JobOptions struct {
 	ClipStart int `json:"clip_start"`
 	ClipEnd   int `json:"clip_end"`
 	// What goes into the file besides the streams, chosen per download and all off by default:
-	// EmbedTags writes the title, channel, date, description and URL (plus a stream summary
-	// comment on videos), EmbedThumbnail the thumbnail as cover art, EmbedChapters the chapter
+	// EmbedTags writes the title, channel, date and description (the URL and a stream summary
+	// comment go in either way), EmbedThumbnail the thumbnail as cover art, EmbedChapters the chapter
 	// markers, EmbedSubs the uploader's subtitles and EmbedDubs every recorded (not AI) dubbed
 	// audio language as its own track (see DubbedAudio). MetadataArgs says when each one applies.
 	EmbedTags      bool `json:"embed_tags"`
