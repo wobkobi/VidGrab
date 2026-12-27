@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.17.1] - 2026-12-27
+
+### Fixed
+
+- **Options:** The hint under "Update yt-dlp automatically" says that yt-dlp is checked once a day
+  while the helper runs. It only mentioned the add-on's own check, once per browser session.
+
 ## [2.17.0] - 2026-12-27
 
 ### Added

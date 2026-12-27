@@ -4,7 +4,7 @@ Download YouTube videos, Shorts, playlists and music from Firefox on Windows, wi
 
 ![The Download button under a YouTube video, with its options panel open](docs/images/download-panel.webp)
 
-**Version 2.17.0** · [Get the add-on](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Get the helper](https://github.com/wobkobi/VidGrab/releases/latest) · [What's new](CHANGELOG.md)
+**Version 2.17.1** · [Get the add-on](https://addons.mozilla.org/firefox/addon/vidgrab/) · [Get the helper](https://github.com/wobkobi/VidGrab/releases/latest) · [What's new](CHANGELOG.md)
 
 - **Save a video or just the sound**, in the quality you choose.
 - **Save a whole playlist**, or only some of it.
