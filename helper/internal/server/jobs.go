@@ -1569,6 +1569,22 @@ func (q *JobQueue) run(j *job, runID int, ahead *prefetch) {
 		j.options.Kind == "video" && j.options.Container == "mp4" && core.MP4AudioNeedsFix(acodec) {
 		res = q.fixMP4Audio(j, runID, tools, res.filepath, acodec, channels)
 	}
+	// A file yt-dlp found already there was finished by an earlier run, cover and all, unless
+	// that run was this job's and stopped before its rename (the crop is a no-op when done)
+	q.mu.Lock()
+	own := core.SamePath(j.unrenamed, res.filepath)
+	q.mu.Unlock()
+	if res.errMsg == "" && res.filepath != "" && !q.stopped(j, runID) && ffmpeg && j.options.Kind == "audio" &&
+		j.options.EmbedThumbnail && !j.options.SizeLimited() && (!parser.PreExisting() || own) {
+		q.squareCover(j, runID, tools, res.filepath)
+	}
+	// A stop during the steps after yt-dlp leaves the finished file under its yt-dlp name;
+	// the next run finds it "already downloaded" and still renames it (see finishDownload)
+	if res.errMsg == "" && res.filepath != "" && q.stopped(j, runID) {
+		q.mu.Lock()
+		j.unrenamed = res.filepath
+		q.mu.Unlock()
+	}
 	// The after_move print is the path after every post-processor (audio extraction, metadata),
 	// so the rename moves the file as it will stay
 	if res.errMsg == "" && res.filepath != "" && !q.stopped(j, runID) {

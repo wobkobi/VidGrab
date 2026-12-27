@@ -585,7 +585,7 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 //     the whole video.
 //   - Thumbnail and subtitles: left out of a size-limited video, whose re-encode keeps only
 //     one video and one audio stream (and a cover would eat into the limit). An audio file's
-//     cover is cropped to a square JPEG, the shape players show (see coverArgs). Subtitles are
+//     cover is a JPEG, cropped afterwards when it is album art on filler (see coverArgs). Subtitles are
 //     video only, since an audio file has nowhere to show them, and not for a clip, whose
 //     cues would be off by the clip's start. Only the uploader's own tracks are fetched, not
 //     YouTube's automatic captions, a second apart since YouTube answers a burst of subtitle
@@ -673,16 +673,11 @@ func tagArgs(opts JobOptions) []string {
 	return args
 }
 
-// coverArgs make an audio file's cover a square JPEG: YouTube's thumbnail is 16:9, which
-// players crop or letterbox, and EmbedThumbnail would store it as a large PNG. The crop runs
-// in ThumbnailsConvertor, which skips a thumbnail already in its target format, so a JPEG
-// source goes to PNG to still be cropped (YouTube's thumbnails are almost always webp). The
-// filter is double-quoted for yt-dlp's shlex split and single-quoted for ffmpeg's filter
-// parser, whose "," would otherwise end the filter inside min().
-var coverArgs = []string{
-	"--convert-thumbnails", "webp>jpg/png>jpg/jpg>png",
-	"--postprocessor-args", `ThumbnailsConvertor+ffmpeg_o:-vf "crop='min(iw,ih)':'min(iw,ih)'"`,
-}
+// coverArgs make an audio file's cover a JPEG: EmbedThumbnail would store YouTube's webp
+// thumbnail as a large PNG. The cover stays the thumbnail's shape here; the job then crops
+// it to the album art when the thumbnail is square art on filler (see SquareCoverRect),
+// which yt-dlp can't decide per video.
+var coverArgs = []string{"--convert-thumbnails", "jpg"}
 
 // WorkTemplate names the file a size-limited job downloads into outDir,
 // "Title [id].<tag>.source.<ext>", where tag is unique to the job and the title is cut, a

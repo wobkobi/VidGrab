@@ -1254,7 +1254,6 @@ func ppas(args []string) []string {
 func TestMP3Tags(t *testing.T) {
 	const (
 		thumbV24 = "EmbedThumbnail+ffmpeg_o:-id3v2_version 4"
-		crop     = `ThumbnailsConvertor+ffmpeg_o:-vf "crop='min(iw,ih)':'min(iw,ih)'"`
 		split    = "%(artist,creator|)s/%(title)s:^/(?P<meta_artist>.+?) - (?P<meta_title>.+)$"
 		genre    = "%(genre|)s:(?P<meta_genre>.*)"
 		synopsis = ":(?P<meta_synopsis>)"
@@ -1268,10 +1267,10 @@ func TestMP3Tags(t *testing.T) {
 	video.EmbedTags, video.EmbedThumbnail = true, true
 
 	mp3 := MetadataArgs(audio("mp3"))
-	if got := ppas(mp3); !slices.Equal(got, []string{crop, thumbV24}) {
+	if got := ppas(mp3); !slices.Equal(got, []string{thumbV24}) {
 		t.Errorf("MP3 postprocessor args %q", got)
 	}
-	if i := slices.Index(mp3, "--convert-thumbnails"); i < 0 || mp3[i+1] != "webp>jpg/png>jpg/jpg>png" {
+	if i := slices.Index(mp3, "--convert-thumbnails"); i < 0 || mp3[i+1] != "jpg" {
 		t.Error("MP3 cover not converted to JPEG")
 	}
 	if got := parsed(mp3); !slices.Contains(got, split) || !slices.Contains(got, genre) || !slices.Contains(got, synopsis) {
@@ -1284,9 +1283,10 @@ func TestMP3Tags(t *testing.T) {
 		}
 	}
 
-	// The ID3 option is an mp3-muxer one; M4A still gets the square cover
-	if got := ppas(MetadataArgs(audio("m4a"))); !slices.Equal(got, []string{crop}) {
-		t.Errorf("M4A postprocessor args %q", got)
+	// The ID3 option is an mp3-muxer one; M4A still gets a JPEG cover
+	m4a := MetadataArgs(audio("m4a"))
+	if got := ppas(m4a); len(got) > 0 || !slices.Contains(m4a, "--convert-thumbnails") {
+		t.Errorf("M4A cover args %q", m4a)
 	}
 
 	// A video keeps its 16:9 thumbnail, its description twice and its whole title
