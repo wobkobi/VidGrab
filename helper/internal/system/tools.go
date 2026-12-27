@@ -228,6 +228,29 @@ func (t *Tools) plan() setupPlan {
 	return p
 }
 
+// MissingTool is a tool Start would download, with its rough download size.
+type MissingTool struct {
+	Name string
+	MB   int
+}
+
+// Missing lists the tools Start would download, in download order. It reads the folder and
+// PATH only, so the installer can name them before anything changes.
+func (t *Tools) Missing() []MissingTool {
+	p := t.plan()
+	var missing []MissingTool
+	if p.ytdlp {
+		missing = append(missing, MissingTool{"yt-dlp", ytdlpWeight})
+	}
+	if p.ffmpeg {
+		missing = append(missing, MissingTool{"ffmpeg", ffmpegWeight})
+	}
+	if p.deno {
+		missing = append(missing, MissingTool{"Deno", denoWeight})
+	}
+	return missing
+}
+
 // Start makes the tools ready: at once when everything is present, else by downloading in a
 // background goroutine while Status reports progress. It does nothing while a setup runs or
 // once ready, and retries after an error. Leftovers of an interrupted earlier run are swept
@@ -314,7 +337,8 @@ func (t *Tools) ensure(ctx context.Context) error {
 	return nil
 }
 
-// Rough download sizes in MB, which split the progress bar between the steps
+// Rough download sizes in MB, which split the progress bar between the steps and add up to the
+// size the installer shows
 const (
 	ytdlpWeight  = 18
 	ffmpegWeight = 110

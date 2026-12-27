@@ -25,7 +25,10 @@ const (
 	hostDescription = "VidGrab download helper"
 	appDisplayName  = "VidGrab helper"
 	appPublisher    = "wobkobi"
-	appURL          = "https://github.com/wobkobi/VidGrab"
+
+	// AppURL is the project page with the source code, shown by the installer and in
+	// Settings > Apps.
+	AppURL = "https://github.com/wobkobi/VidGrab"
 )
 
 // Report describes what Install or Uninstall did. Lines is the human-readable summary.
@@ -108,6 +111,33 @@ func Uninstall() (Report, error) {
 	return DefaultInstaller().Uninstall(self)
 }
 
+// Preview says what an install would do, for the question asked before it.
+type Preview struct {
+	// Dir is the folder everything goes in.
+	Dir string
+	// Installed reports whether a helper is already there, and InstalledVersion is its version
+	// ("" when unknown).
+	Installed        bool
+	InstalledVersion string
+	// Missing lists the tools the helper downloads once it starts.
+	Missing []MissingTool
+}
+
+// PreviewInstall returns what Install would do for the current user, without changing anything.
+func PreviewInstall() Preview {
+	return DefaultInstaller().Preview(NewTools(filepath.Join(DataDir(), "tools")))
+}
+
+// Preview returns what Install would do, without changing anything. tools is the tools folder
+// the installed helper uses.
+func (in *Installer) Preview(tools *Tools) Preview {
+	p := Preview{Dir: in.InstallDir, Installed: fileExists(in.InstalledBinary()), Missing: tools.Missing()}
+	if p.Installed && in.UninstallKey != "" {
+		p.InstalledVersion = registeredVersion(in.UninstallKey)
+	}
+	return p
+}
+
 // InstalledBinary returns the path of the installed helper binary.
 func (in *Installer) InstalledBinary() string {
 	return filepath.Join(in.InstallDir, ExeName(HostName))
@@ -142,7 +172,7 @@ func (in *Installer) Install(selfPath string) (Report, error) {
 		if err := copyExecutable(selfPath, target); err != nil {
 			return report, fmt.Errorf("could not copy the helper to %s: %w", target, err)
 		}
-		report.addf("Installed %s", target)
+		report.addf("Installed to %s", in.InstallDir)
 	}
 
 	data, err := json.MarshalIndent(HostManifest(target), "", "  ")
@@ -155,13 +185,12 @@ func (in *Installer) Install(selfPath string) (Report, error) {
 	if err := os.WriteFile(in.ManifestPath, append(data, '\n'), 0o644); err != nil {
 		return report, err
 	}
-	report.addf("Manifest: %s", in.ManifestPath)
 
 	if in.RegistryKey != "" {
 		if err := registerHost(in.RegistryKey, in.ManifestPath); err != nil {
 			return report, fmt.Errorf("could not write the registry key: %w", err)
 		}
-		report.addf(`Registered HKCU\%s`, in.RegistryKey)
+		report.addf("Registered with Firefox")
 	}
 	// The Settings > Apps entry only offers a friendlier uninstall, so a failure is reported
 	// without failing an install that Firefox can already use
@@ -170,7 +199,7 @@ func (in *Installer) Install(selfPath string) (Report, error) {
 		if err := registerApp(in.UninstallKey, entry); err != nil {
 			report.addf("Could not add the helper to Settings > Apps: %v", err)
 		} else {
-			report.addf(`Listed in Settings > Apps (HKCU\%s)`, in.UninstallKey)
+			report.addf("Added to Settings > Apps")
 		}
 	}
 	return report, nil

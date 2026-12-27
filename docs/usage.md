@@ -1,175 +1,196 @@
 # Using VidGrab
 
-Firefox starts the helper when the add-on needs it. While Firefox is open the add-on checks in every 30 seconds, which keeps the helper running. It exits about 5 minutes after Firefox closes, once nothing is downloading.
+How to download videos, music, playlists and clips, and where to find them afterwards.
 
-## Watch pages and Shorts
+[Home](../README.md) · **Using VidGrab** · [Options](options.md) · [Troubleshooting](troubleshooting.md) · [How it works](how-it-works.md) · [API](api.md)
 
-A split button sits next to Like (on Shorts, in the action bar).
+**On this page**
 
-- **The main part** downloads straight away with your default options. It then shows live progress, "Done", or an error you can click to retry.
-- **While a download is active** (queued, running, converting or paused), the arrow turns into an X that cancels it.
-- **Otherwise the arrow** opens the panel. **Save as default** there changes what the main button does. The panel has:
-  - Video or Audio tabs, with a [preset](#presets) beside them
-  - quality (every height the video has, with size estimates), codec and container
-  - MP3 or M4A, and the bitrate (never above what the video's own sound supports)
-  - [Max size](#size-limit) and [clip](#clips) times
-  - an **Extras** row holding the [metadata](#metadata)
-- **Played from a playlist** (a watch page with `&list=` in its address), the panel also has a **Download the whole playlist** link, which turns it into that playlist's panel (see [Playlists](#playlists)). Mixes don't have it, since they never end.
-- **Choices are kept per video**: close the panel and reopen it on the same video or playlist and everything you picked is still there, clip times and range included. Each tab remembers the last 20, and a video's choices reset to your defaults once it is queued.
+- [Download a video](#download-a-video)
+- [Save just the music](#save-just-the-music)
+- [Download without opening the video](#download-without-opening-the-video)
+- [Download a playlist](#playlists)
+- [Cut a clip](#clips)
+- [Fit Discord's limit, or any other size](#size-limit)
+- [Presets](#presets)
+- [Quality and file type](#quality-and-file-type)
+- [Extras: tags, cover, subtitles and more](#metadata)
+- [Follow your downloads](#follow-your-downloads)
+- [Find your files](#saved-files)
 
-The download runs in the helper, so you can leave the page or close the tab once it has started. The popup keeps showing it.
+## Download a video
 
-## Three-dot menu
+1. Open the video or Short on YouTube.
+2. Click **Download**, next to the Like button.
 
-On the home page, search results, related videos and playlists, a video's menu has a **Download with VidGrab** item, with the red VidGrab icon. It is separate from YouTube's own Download.
+The button shows progress, then "Done". If something goes wrong it shows the error; click it to try again. You can leave the page or close the tab once the download has started.
 
-- **Clicking it** downloads with your default options, whose name shows under the label.
-- **The chevron at its end** (or the Right arrow key) unfolds the presets: Standard, Movie, Music, Podcast and Discord, each with what it downloads under its name. Pick one to download as that instead.
-- **More options...** opens the full download panel for that video.
+To choose the quality or anything else first, click the **arrow** beside **Download**. That opens the options panel:
 
-A notice in the bottom-left corner confirms a download, and progress is in the popup.
+![The options panel, with Video and Audio tabs, a preset, quality, codec, container, max size, clip times and extras](images/download-panel.webp)
 
-A playlist card's menu has **Download playlist...** instead, which opens the panel for the whole playlist. There is no one-click download for a whole list, so you always see how many videos it has and can pick a range. Mix cards get no item.
+- **Download** in the panel downloads this video with these choices.
+- **Save as default** makes them what the main button does from now on.
+- The panel remembers your choices for a video if you close and reopen it.
+- While a download is running, the arrow becomes an **X** that cancels it.
+
+## Save just the music
+
+1. Click the arrow beside **Download**.
+2. Choose **Music** under **Preset**. This saves an MP3 with its title, artist and cover.
+3. Click **Download**.
+
+For talk, choose **Podcast** instead: a smaller MP3 that still sounds fine for speech.
+
+## Download without opening the video
+
+On the home page, in search results and beside other videos:
+
+1. Click the three dots on the video.
+2. Click **Download with VidGrab** to use your default.
+
+![A video's three-dot menu, with Download with VidGrab opened to show the presets](images/three-dot-menu.webp)
+
+Click the small arrow at the end of that line to pick a [preset](#presets) instead, or **More options...** for the full panel. YouTube's own **Download** in the same menu is a separate feature.
+
+A playlist's menu has **Download playlist...**, which opens the panel so you can see how many videos it has first.
 
 ## Playlists
 
-A **Download playlist** button in the page header opens the panel in list mode. The same panel opens from **Download playlist...** in a playlist card's three-dot menu, and from **Download the whole playlist** in a video's panel while it plays from a playlist.
+1. Open the playlist page and click **Download playlist**.
+2. Keep **All**, or choose **Range** and type the ones you want, such as `1-10,15`.
+3. Click **Download**.
 
-- Choose all items or a range such as `1-10,15`.
-- Quality is a maximum; items that don't reach it download at their best.
-- The panel lists the first 200 videos, and one download queues at most 1000. "All" on a bigger playlist queues the first 1000 and says where the rest start. Both limits are in Options.
+![The Download playlist button, with its panel open and All selected](images/playlist-panel.webp)
+
+- The videos go in their own folder, named after the playlist.
+- **Max quality** is an upper limit. Videos that don't go that high download at their best.
+- One download takes up to 1000 videos, and says where to carry on from if there are more. You can [change this](options.md#playlists).
+- When you're watching a video from a playlist, its panel also has **Download the whole playlist**.
+- YouTube Mixes can't be downloaded as a list, because they never end.
 
 ## Clips
 
-On a single video, fill in **Start** and/or **End** in the panel: `1:30`, `1:02:05` or plain seconds. An empty start means the beginning and an empty end the end of the video. **Now** next to each field takes the player's current time.
+To save only part of a video:
 
-- The times stay filled in when the panel closes, so you can press **Now** for the start, click the video to keep watching, then reopen the panel and press **Now** for the end.
-- Only that part is downloaded, cut on the exact second (ffmpeg re-encodes the cut).
-- It is saved as `Title (1m30s-4m05s).mp4` or `.mp3`, so a clip never replaces the whole video or another clip.
-- Clips combine with **Max size**, which then only has to fit the clip. That is the easy way to get a sharp Discord upload out of a long video.
-- A clip is never saved as a default.
+1. Go to where the clip should start and open the panel.
+2. Click **Now** beside **Start**.
+3. Play or skip to where it should end, reopen the panel if it closed, and click **Now** beside **End**.
+4. Click **Download**.
 
-## Presets
+You can also type times, such as `1:30`, `1:02:05` or plain seconds. Leave **Start** empty to begin at the beginning, or **End** empty to go to the end.
 
-The **Preset**, beside the Video and Audio tabs in the panel, sets the whole download in one go. Hovering a preset in the list (or in the three-dot menu) shows what it downloads:
-
-| Preset | Download | Embeds |
-|---|---|---|
-| **Standard** | Video, best quality, any codec, MP4 | Tags, chapters |
-| **Movie** | Video, best quality, any codec, MKV (YouTube's own streams, untouched) | Tags, thumbnail, chapters, subtitles, dubbed audio |
-| **Music** | Audio, MP3 at the source's rate | Tags, thumbnail |
-| **Podcast** | Audio, MP3 96 kbps, plenty for speech | Tags, thumbnail, chapters |
-| **Discord** | Video, 1080p, H.264, 20 MB max size | Nothing extra |
-
-Changing anything by hand switches it to **Custom**. Standard is what a fresh install downloads; pick another as your default in [Options](options.md) or with **Save as default**.
-
-## Quality and bitrate
-
-**Quality** lists every height the video has, such as 4320p (8K), 1072p for a widescreen film or 144p.
-
-**Bitrate** for MP3 offers:
-
-| Choice | Use |
-|---|---|
-| **Match source** | The step that fits the video's own sound: 128 or 160 kbps on most videos, more for a YouTube Music Premium track |
-| **128 kbps** | A set size |
-| **96 kbps** | A smaller file for talk |
-| **64 kbps** | The smallest, for long speech such as audiobooks and lectures |
-
-YouTube's own sound tops out around 130 to 150 kbps even on big channels, and a higher MP3 makes a bigger file that sounds no better. Below 64 kbps an MP3 sounds muffled even for voices. M4A keeps YouTube's own track as it is, with no bitrate to pick.
-
-When your choice is above what the video has, the list shows the closest entry marked *(closest here)* and keeps your choice for other videos. Both lists say *(loading)* until the video's details arrive, and Quality lists up to 1080p until then; Download works meanwhile and gives the same file.
-
-## Metadata
-
-The boxes under **Extras** in the panel choose what is embedded in the file besides the video and sound. Extras starts closed; its line shows what will be embedded, such as `Tags, Cover, Chapters, Subs, Dubs`. Nothing is embedded unless you tick it (or a preset does). Your default is in [Options](options.md), and the panel can change it for one video or playlist.
-
-- **Tags**: title, channel (as artist), upload date, description and video URL.
-- **Thumbnail**: the video's thumbnail as cover art.
-- **Chapters**: the video's chapter markers, when it has them.
-- **Subtitles**: every subtitle language the uploader added. YouTube's automatic captions are not included. YouTube sometimes refuses a burst of subtitle requests, which fails the download; retry it, or untick Subtitles.
-- **Dubbed audio**: every language the uploader had dubbed, each as its own audio track with its language set, the original first and marked as the default. YouTube's AI dubs are left out. A video with no dubs downloads as normal.
-
-Every choice needs ffmpeg. Some can't apply, so the panel greys them out and keeps your choice for the next video:
-
-- **A max size** skips the thumbnail, subtitles and dubbed audio, since the re-encode keeps one video and one audio stream.
-- **A clip** skips chapters and subtitles, since their times would count from the start of the whole video.
-- **Audio** skips subtitles and dubbed audio.
-- **On a single video**, Subtitles, Dubbed audio and Chapters say "None on this video" when it has none. When it has some, hovering the box lists them.
-
-Whatever is ticked, every file except an MKV video also gets a stream summary in its comment tag, which Explorer shows under Properties > Details. It reads like `1920x1080, 30 fps, avc1.640028, mp4a.40.2` for video and `MP3, 128 kbps, 48000 Hz, 2 ch` for audio, and gives the new resolution and bitrates for a video converted to fit a max size. It needs ffmpeg.
+Clips are cut to the exact second and saved with their times in the name, like `Title (1m30s-4m05s).mp4`. They work on single videos only.
 
 ## Size limit
 
-Set **Max size** in the panel (presets from 10 MB to 1 GB, including 20 MB for Discord, or any custom size). The video is saved as an MP4 that fits, named `Title (20 MB).mp4` so it never replaces a normal download of the same video.
+To send a video on Discord, choose the **Discord** preset. It makes a file of 20 MB or less.
 
-- **Codec**: H.264 plays everywhere. AV1 looks clearly better at the same size but encodes slower, and some phones and older devices cannot play it.
-- **Progress**: the job shows "converting" with its own progress while it encodes. Pausing during the conversion keeps the download and restarts the conversion on resume.
-- **Too long to fit**: a video that won't fit even at the lowest quality (50 kbps of video at 10 fps, 32 kbps mono sound) fails with the longest length that would fit. Use a clip instead.
+For any other limit, set **Max size** in the panel. Choose from 10 MB to 1 GB, or type your own.
 
-How the helper picks the resolution, frame rate, sound and encoder is under [How Max size works](how-it-works.md#max-size).
+> [!TIP]
+> The longer the video, the worse it looks when squeezed into a small file. [Cut a clip](#clips) as well and the whole limit goes to the part you want.
 
-## Sound in MP4
+- The file is saved as an MP4 named like `Title (20 MB).mp4`, so it never replaces a full-quality download.
+- The download may show "converting" for a while. That is the video being made smaller.
+- A video that is far too long fails with a message saying the longest length that would fit.
+- For **Codec**, H.264 plays everywhere. AV1 looks better at the same size, but takes longer to convert and doesn't play on some phones and older devices.
 
-MP4 downloads prefer AAC sound. When YouTube only has sound that MP4 players handle badly (Opus, Vorbis, FLAC), the sound is re-encoded to AAC (160 kbps stereo, 128 mono, 64 per channel for surround) and the picture is copied untouched.
+[How Max size works](how-it-works.md#max-size) explains how it picks the picture and sound quality.
 
-## Popup
+## Presets
 
-Click the toolbar icon for the helper's status, its ffmpeg and yt-dlp versions, and an **Update** button when a newer yt-dlp is out. Below that is every job (title and channel) with progress, speed and ETA. Click a title to go back to the video.
+A preset fills in the whole panel for you:
 
-### Job buttons
+| Preset | Good for | What you get |
+|---|---|---|
+| **Standard** | Most videos | Best quality MP4, with tags and chapters |
+| **Movie** | Keeping everything | Best quality MKV, with tags, cover, chapters, subtitles and dubbed audio |
+| **Music** | Songs | MP3 at the video's own sound quality, with tags and cover |
+| **Podcast** | Talk | Smaller MP3 (96 kbps), with tags, cover and chapters |
+| **Discord** | Sharing | 1080p MP4 of 20 MB or less |
 
-- **Pause, resume, cancel and retry** while a job runs or after it fails.
-- **Open** and **Show in folder** on a finished job.
-- **×** beside a finished, failed or cancelled job removes just that one from the list. The file stays; a failed or cancelled job's leftover pieces are deleted.
-- **Replace**, **Skip** and **Keep both** on a job whose file already exists, when Options > When a file already exists is on Ask. Its details show the file that's already there.
-  - **Replace** downloads it and swaps it in for the file shown.
-  - **Skip** keeps the old file and marks the job Already downloaded.
-  - **Keep both** saves the new one as `Title (2)`.
+Change anything yourself and the preset shows **Custom**. **Standard** is the default until you choose another.
 
-### Playlist cards
+## Quality and file type
 
-Playlist jobs are grouped on one card with a total. The card has:
+If you're not sure, leave these alone: the defaults give the best quality in a file that plays almost anywhere.
 
-- **Pause all** while any of its videos are downloading or waiting, and **Resume all** while any are paused
-- **Replace all**, **Skip all** and **Keep all** while any wait for a decision
-- **Cancel all**, **Retry failed** and **Show folder**
+| Setting | What it means |
+|---|---|
+| **Quality** | How sharp the picture is. A bigger number is sharper and makes a bigger file. The list shows what the video really has, with rough sizes |
+| **Codec** | How the video is compressed. H.264 plays on the most devices; VP9 and AV1 make smaller files |
+| **Container** | The type of file. MP4 plays almost anywhere; MKV keeps YouTube's video and sound exactly as they are |
+| **Audio format** | MP3 plays everywhere. M4A keeps YouTube's own sound without converting it |
+| **MP3 bitrate** | How much detail the sound keeps. **Match source** is the best choice for music; **96** or **64 kbps** make smaller files for speech |
 
-Videos YouTube won't serve (removed, blocked or private) are counted as **unavailable** rather than failed, and Retry failed leaves them out. Each still has its own **Retry**, for after turning on Use Firefox cookies or a VPN.
+A higher MP3 bitrate than the video's own sound only makes a bigger file, so VidGrab never goes above it.
 
-### Job details
+*(loading)* beside a list means the video's details are still being read. You don't have to wait: **Download** works straight away. *(closest here)* means this video doesn't have what you chose, so the nearest is used.
 
-The arrow beside a job's format tag shows:
+## Metadata
 
-- the video and audio codecs yt-dlp picked, with resolution, frame rate, HDR, bitrates and sample rate, plus the file type and size
-- what a Max size download was converted to, and the clip
-- what was embedded. Subtitles, dubbed audio and chapters are listed only when the video had some; hover them for the languages or the chapter count.
-- the file name a finished download was **Saved as**, or yt-dlp's full **Error** for a failed one when the row shows a shorter message. Both can be selected and copied.
+Open **Extras** in the panel to choose what else goes in the file:
 
-### Clearing the list
+| Extra | Adds |
+|---|---|
+| **Tags** | Title, channel, date and description |
+| **Thumbnail** | The video's picture as the file's cover |
+| **Chapters** | The video's chapter markers |
+| **Subtitles** | Every language the uploader added, but not YouTube's automatic captions |
+| **Dubbed audio** | Every language the uploader had dubbed, but not YouTube's AI dubs. The original stays first |
 
-**Clear finished** removes finished jobs from the list. The files stay; the leftover pieces of a failed or cancelled job are deleted. The list keeps the newest 500 finished jobs (Options > Finished downloads kept).
+A box is greyed out when it can't be used, and your choice is kept for the next video:
 
-The queue lives in memory only, so it is empty after the helper restarts.
+- **With a max size**, there is no thumbnail, subtitles or dubbed audio.
+- **With a clip**, there are no chapters or subtitles.
+- **With audio only**, there are no subtitles or dubbed audio.
+- **"None on this video"** means the video doesn't have any.
 
-## Notifications
+If a download with subtitles fails, try again or untick **Subtitles**. YouTube sometimes refuses many subtitle requests at once.
 
-One per finished or failed single video, and one summary per playlist when its last item finishes, with any failed and unavailable videos counted separately. Clicking a notification shows the (first) downloaded file in its folder.
+The link to the video is always saved in the file, even with **Tags** off.
 
-A download that starts waiting because its file already exists raises "A file needs a decision", once per playlist however many of its videos wait. Make the choice in the popup.
+## Follow your downloads
+
+Click the VidGrab button in Firefox's toolbar to see every download. Click a title to go back to the video.
+
+![The toolbar popup, with one video in progress and one finished](images/popup.webp)
+
+| Button | Does |
+|---|---|
+| **Pause**, **Resume**, **Cancel**, **Retry** | Controls the download |
+| **Open**, **Show in folder** | Finds a finished file |
+| **×** | Takes a finished download off the list. The file stays |
+| **Clear finished** | Takes finished downloads off the list. The files stay. Failed ones stay listed until only they are left; the button then says **Clear failed** |
+| **Update** | Appears when a newer yt-dlp, the tool that fetches the videos, is out |
+
+The arrow beside a download's format shows more: its exact quality, what was added to it, its file name, and the full error if it failed.
+
+**Playlists** share one card, with buttons to pause, resume, cancel or retry everything at once. Videos that are private, removed or blocked are counted as **unavailable**. **Retry failed** skips those, but each has its own **Retry**.
+
+**Notifications** tell you when a video, or a whole playlist, is finished or has failed. Click one to see the file in its folder.
+
+> [!NOTE]
+> The list is emptied when the helper restarts. Your files are not affected.
+
+### When the file already exists
+
+VidGrab asks what to do. Open the popup and choose:
+
+| Choice | Does |
+|---|---|
+| **Replace** | Downloads the video again and swaps it for the file shown |
+| **Skip** | Keeps the file you have |
+| **Keep both** | Saves the new one as `Title (2)` |
+
+A playlist card has the same choices for all its waiting videos. To always do the same thing, set [When a file already exists](options.md#saving-files).
 
 ## Saved files
 
-- **Where**: your Downloads folder, or the Download folder in Options. Playlist items go into `<folder>\<playlist title>\`.
-- **Which video a file is**: each file VidGrab downloads is tagged with its video id in a hidden NTFS stream (a skip leaves the file as it is), so another video with the same title is never skipped or replaced in its place. Drives without NTFS (exFAT, FAT, some network shares) keep the tag only until the helper restarts.
-- **Names**: `Title.ext`, or `07 - Title.ext` for playlist items with Options > Number playlist files on. Long titles are shortened so the whole path stays within Windows' 260-character limit, the pieces in `.vidgrab-parts` included.
-- **Taken names**: Options > When a file already exists decides.
-  - **Ask** (the default) waits in the popup.
-  - **Skip** downloads nothing.
-  - **Replace** swaps the new file in once it has fully downloaded, but only over that video's own earlier download. Anything else is kept and the new one numbered.
-  - **Keep both** saves the new one as `Title (2).ext`, `Title (3).ext` and so on.
-- **While downloading**, the separate video and audio streams, fragments and merge files sit in a hidden `.vidgrab-parts` folder inside the download folder, so only finished files appear beside your downloads. They carry the video id (`Title [id].ext`) so two videos with the same title never get mixed up; the id is dropped once the download finishes. The folder is removed once it is empty, and pieces a download left there more than a day ago are deleted when the helper starts.
-- **`Title [id].ext` files** already in the folder count as downloaded and keep their name.
-- **Metadata**: the stream summary, plus only what you ticked (see [Metadata](#metadata)).
+- **Single videos** go in your Downloads folder, or the [folder you chose](options.md#saving-files).
+- **Playlist videos** go in a folder inside it, named after the playlist.
+- **Names** are the video's title. Very long titles are shortened, because Windows limits how long a path can be.
+- **Unfinished pieces** stay in a hidden `.vidgrab-parts` folder until the download is done, so you only see finished files.
 
-See also [Options](options.md) and [Troubleshooting](troubleshooting.md).
+A different video with the same title is never overwritten. [Files on disk](how-it-works.md#files-on-disk) explains how VidGrab tells them apart.

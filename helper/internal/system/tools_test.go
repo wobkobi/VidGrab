@@ -270,6 +270,38 @@ func TestParseChecksums(t *testing.T) {
 	}
 }
 
+func TestMissingMatchesWhatSetupDownloads(t *testing.T) {
+	tools := newFakeGitHub(t).tools(t, "amd64")
+	names := func() string {
+		var out []string
+		for _, tool := range tools.Missing() {
+			if tool.MB <= 0 {
+				t.Errorf("%s has no size", tool.Name)
+			}
+			out = append(out, tool.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(); got != "yt-dlp,ffmpeg,Deno" {
+		t.Fatalf("empty folder: %q", got)
+	}
+	tools.LookPath = onPath
+	if got := names(); got != "yt-dlp,Deno" {
+		t.Fatalf("ffmpeg on PATH: %q", got)
+	}
+	if err := os.MkdirAll(tools.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{tools.YtdlpPath(), tools.DenoPath()} {
+		if err := os.WriteFile(path, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := names(); got != "" {
+		t.Fatalf("everything in place: %q", got)
+	}
+}
+
 func TestPathFFmpegDownloadsOnlyYtdlp(t *testing.T) {
 	f := newFakeGitHub(t)
 	f.ytdlp["yt-dlp.exe"] = []byte("windows yt-dlp")
