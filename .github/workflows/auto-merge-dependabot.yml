@@ -34,43 +34,58 @@ jobs:
             };
 
             /**
+             * Pre-1.0 packages whose minor bumps keep compatibility. The Go team's
+             * golang.org/x modules have stayed on 0.x for years and release a minor
+             * about monthly, so holding each one for review only queues busywork.
+             */
+            const STABLE_PRE_1 = ['golang.org/x/'];
+
+            /**
              * Whether one version bump can break the build. Pre-1.0 packages have no
              * major to bump, so a minor is the breaking step there and 0.4.x > 0.5.x
-             * counts. An unparseable version is treated as breaking rather than guessed at.
+             * counts, except for the packages in {@link STABLE_PRE_1}. An unparseable
+             * version is treated as breaking rather than guessed at.
              * @param {string} fromVersion - Version before the bump.
              * @param {string} toVersion - Version after the bump.
+             * @param {string | null} pkg - The package bumped; null when the PR text doesn't name it.
              * @returns {boolean} True when the bump should be left for a person.
              */
-            const isBreaking = (fromVersion, toVersion) => {
+            const isBreaking = (fromVersion, toVersion, pkg) => {
               const from = parse(fromVersion);
               const to = parse(toVersion);
               if (!from || !to) return true;
               if (from.major !== to.major) return true;
+              if (pkg && STABLE_PRE_1.some((prefix) => pkg.startsWith(prefix))) return false;
               return from.major === 0 && from.minor !== to.minor;
             };
 
             /**
-             * Every version pair a Dependabot PR states. A single update says it in the
-             * title ("from 1.2.3 to 1.2.4"); a grouped update lists one "Updates `pkg`
-             * from 1.2.3 to 1.2.4" line per package in the body, versions sometimes
-             * wrapped in backticks. A version is dot-separated segments, so a sentence-
-             * ending full stop is not swallowed into it.
+             * Every version pair a Dependabot PR states, with the package when the text
+             * names it just before "from". A single update says it in the title ("bump
+             * pkg from 1.2.3 to 1.2.4") and the body ("Bumps [pkg](link) from ..."); a
+             * grouped update lists one "Updates `pkg` from 1.2.3 to 1.2.4" line per
+             * package in the body, versions sometimes wrapped in backticks. A version is
+             * dot-separated segments, so a sentence-ending full stop is not swallowed
+             * into it. An unnamed pair is dropped when a named one has the same versions.
              * @param {string} title - Pull request title.
              * @param {string | null} body - Pull request body; null when empty.
-             * @returns {Array<[string, string]>} Unique [from, to] pairs, in order of appearance.
+             * @returns {Array<[string, string, string | null]>} Unique [from, to, pkg] entries, in order of appearance.
              */
             const versionPairs = (title, body) => {
               const ver = String.raw`\`?v?(\d[\w+-]*(?:\.[\w+-]+)*)\`?`;
-              const re = new RegExp(String.raw`\bfrom ${ver} to ${ver}`, 'g');
+              // Optional package: "bump pkg", "Updates `pkg`" or "Bumps [pkg](link)"
+              const pkg = String.raw`(?:\b(?:bump|bumps|updates)\s+\[?\`?([^\s\`\[\]()]+)\`?\]?(?:\([^)]*\))?\s+)?`;
+              const re = new RegExp(String.raw`${pkg}\bfrom ${ver} to ${ver}`, 'gi');
               const seen = new Set();
               const pairs = [];
               for (const m of `${title}\n${body ?? ''}`.matchAll(re)) {
-                const key = `${m[1]}>${m[2]}`;
+                const name = m[1] ?? null;
+                const key = `${name}|${m[2]}>${m[3]}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
-                pairs.push([m[1], m[2]]);
+                pairs.push([m[2], m[3], name]);
               }
-              return pairs;
+              return pairs.filter(([from, to, name]) => name || !pairs.some(([f, t, n]) => n && f === from && t === to));
             };
 
             const prs = await github.paginate(github.rest.pulls.list, {
@@ -97,9 +112,9 @@ jobs:
                 core.info(`#${pr.number} left for review: no version bump found in "${pr.title}"`);
                 continue;
               }
-              const breaking = pairs.filter(([from, to]) => isBreaking(from, to));
+              const breaking = pairs.filter(([from, to, name]) => isBreaking(from, to, name));
               if (breaking.length) {
-                const list = breaking.map(([from, to]) => `${from} > ${to}`).join(', ');
+                const list = breaking.map(([from, to, name]) => `${name ?? 'unnamed'} ${from} > ${to}`).join(', ');
                 core.info(`#${pr.number} left for review: breaking bump (${list})`);
                 continue;
               }

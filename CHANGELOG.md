@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.15.3] - 2026-12-22
+
+### Changed
+
+- **Dependencies:** Minor updates of the Go team's `golang.org/x` modules merge on their own
+  once CI passes. They stay below 1.0 but keep compatibility, so each one waited for review.
+
+### Fixed
+
+- **Panel:** Above its button, the panel fits its contents again after a preset, tab or other
+  choice changes them, instead of keeping the taller height with empty space at the bottom.
+
 ## [2.15.2] - 2026-12-22
 
 ### Fixed
