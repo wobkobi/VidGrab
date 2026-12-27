@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.17.0] - 2026-12-27
+
+### Added
+
+- **Helper:** The installer says what it will install, where it goes and how much it downloads,
+  then asks before changing anything. Press Enter to continue or N to cancel. An upgrade asks too
+  and names the version it replaces. `install --quiet` skips the question for scripts.
+
+### Changed
+
+- **Helper:** The install result says what was done in plain words instead of listing registry
+  and file paths, which are in the docs.
+- **Docs:** Every page is rewritten in plain language and laid out by task, with screenshots. The
+  README covers whether VidGrab is safe and how to uninstall it, Troubleshooting has a heading per
+  message, and the API page has a quick start and a full example for each endpoint.
+
+### Fixed
+
+- **Docs:** The Guide link on the Options page opens the README's Usage section again.
+
 ## [2.16.0] - 2026-12-27
 
 ### Added

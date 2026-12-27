@@ -101,8 +101,10 @@ func TestInstallCopiesAndRegisters(t *testing.T) {
 		app["UninstallString"] != `"`+target+`" uninstall` || app["InstallLocation"] != f.in.InstallDir {
 		t.Fatalf("Settings > Apps entry %v", app)
 	}
-	if !strings.Contains(report.String(), "Listed in Settings > Apps") {
-		t.Fatalf("report %q", report.String())
+	// The report is read by people installing the helper, so it names no registry keys
+	want := "Installed to " + f.in.InstallDir + "\nRegistered with Firefox\nAdded to Settings > Apps"
+	if report.String() != want {
+		t.Fatalf("report %q, want %q", report.String(), want)
 	}
 
 	// Reinstalling a newer download replaces the binary
@@ -117,6 +119,34 @@ func TestInstallCopiesAndRegisters(t *testing.T) {
 	}
 	if left := leftovers(t, f.in.InstallDir); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
+	}
+}
+
+func TestPreviewReadsWithoutChanging(t *testing.T) {
+	f := newInstallFixture(t)
+	tools := NewTools(filepath.Join(f.in.InstallDir, "data", "tools"))
+	tools.GOARCH = "amd64"
+	tools.IgnorePathFFmpeg = false
+	tools.LookPath = onPath
+
+	p := f.in.Preview(tools)
+	if p.Dir != f.in.InstallDir || p.Installed || p.InstalledVersion != "" || len(p.Missing) != 2 {
+		t.Fatalf("before the install: %+v", p)
+	}
+	if f.stops != 0 || isDir(f.in.InstallDir) || testRegistryExists() || testUninstallEntryExists() {
+		t.Fatal("a preview must not change anything")
+	}
+
+	if _, err := f.in.Install(f.self); err != nil {
+		t.Fatal(err)
+	}
+	if p = f.in.Preview(tools); !p.Installed || p.InstalledVersion != "9.9.9" {
+		t.Fatalf("after the install: %+v", p)
+	}
+	// An install whose Settings > Apps entry is gone still counts, with its version unknown
+	cleanupTestRegistry()
+	if p = f.in.Preview(tools); !p.Installed || p.InstalledVersion != "" {
+		t.Fatalf("without the entry: %+v", p)
 	}
 }
 

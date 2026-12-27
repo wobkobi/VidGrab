@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Setup help and common errors
-    url: https://github.com/wobkobi/VidGrab#troubleshooting
+    url: https://github.com/wobkobi/VidGrab/blob/main/docs/troubleshooting.md
     about: Fixes for "helper not installed", HTTP 403 and other common problems.

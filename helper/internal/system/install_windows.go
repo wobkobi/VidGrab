@@ -64,8 +64,8 @@ func registerApp(key string, entry AppEntry) error {
 		{"InstallLocation", entry.Dir},
 		{"UninstallString", command},
 		{"QuietUninstallString", command + " --quiet"},
-		{"URLInfoAbout", appURL},
-		{"HelpLink", appURL},
+		{"URLInfoAbout", AppURL},
+		{"HelpLink", AppURL},
 	}
 	for _, kv := range strs {
 		if err := k.SetStringValue(kv[0], kv[1]); err != nil {
@@ -80,6 +80,20 @@ func registerApp(key string, entry AppEntry) error {
 		}
 	}
 	return nil
+}
+
+// registeredVersion returns the version registerApp wrote under HKCU\key, "" when there is none.
+func registeredVersion(key string) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, key, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	version, _, err := k.GetStringValue("DisplayVersion")
+	if err != nil {
+		return ""
+	}
+	return version
 }
 
 // unregisterHost deletes HKCU\key and reports whether it existed. The key has no subkeys.
