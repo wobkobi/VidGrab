@@ -566,18 +566,26 @@ func BuildArgs(opts JobOptions, url, outDir string, cookies bool, fragments int,
 // MetadataArgs returns the flags that embed what opts asks for. Each is a yt-dlp
 // post-processor that needs ffmpeg, so callers add them only when it is there.
 //
+//   - Source URL: --embed-metadata always runs, so the purl tag records where the file came
+//     from even without Tags (the vidgrab.id stream is lost when the file is copied off NTFS
+//     or retagged).
 //   - Stream summary: written to the comment tag (see summaryTemplate), except in an MKV
-//     video (see wantsSummary). It goes in through
-//     --embed-metadata, so without Tags every other field that writes is blanked: an empty
-//     meta_ field overrides the real one and yt-dlp skips empty values.
+//     video (see wantsSummary). Without Tags every other field that --embed-metadata writes
+//     is blanked (see blankedTags): an empty meta_ field overrides the real one and yt-dlp
+//     skips empty values.
 //   - Tags: --embed-metadata writes title, channel (as artist), upload date, description and
-//     URL. It would add chapters too, so --no-embed-chapters keeps that a choice of its own.
-//     With neither Tags nor a summary, --embed-metadata is left out and chapters go in
-//     through --embed-chapters alone.
+//     URL; see tagArgs for what is trimmed or reshaped. It would add chapters too, so
+//     --no-embed-chapters keeps that a choice of its own.
+//   - MP3: yt-dlp's thumbnail step rewrites the tag as ID3v2.3 (UTF-16 text); it is kept at
+//     ffmpeg's UTF-8 ID3v2.4, which Explorer reads too (a step's --postprocessor-args go after
+//     its own options). The ID3v1 tag yt-dlp adds stays: Explorer shows the comment, and so
+//     the stream summary, only from v1, and v1's Latin-1 copy of other text is read only by
+//     players that know nothing newer.
 //   - Chapters: left out of a clip, whose chapter times would still count from the start of
 //     the whole video.
 //   - Thumbnail and subtitles: left out of a size-limited video, whose re-encode keeps only
-//     one video and one audio stream (and a cover would eat into the limit). Subtitles are
+//     one video and one audio stream (and a cover would eat into the limit). An audio file's
+//     cover is cropped to a square JPEG, the shape players show (see coverArgs). Subtitles are
 //     video only, since an audio file has nowhere to show them, and not for a clip, whose
 //     cues would be off by the clip's start. Only the uploader's own tracks are fetched, not
 //     YouTube's automatic captions, a second apart since YouTube answers a burst of subtitle
@@ -588,36 +596,33 @@ func MetadataArgs(opts JobOptions) []string {
 }
 
 // metadataArgs is MetadataArgs, plus langTags for a download with several audio tracks:
-// each track's language tag is written by --embed-metadata, so it runs even when nothing
-// else needs it, with the other fields blanked as for a summary without Tags.
+// each track's language tag is written by --embed-metadata, with the other fields blanked
+// as for a download without Tags.
 func metadataArgs(opts JobOptions, langTags bool) []string {
 	var args []string
 	chapters := opts.EmbedChapters && !opts.Clipped()
 	summary := wantsSummary(opts)
 	switch {
-	case summary || opts.EmbedTags || langTags:
-		switch {
-		case summary && langTags:
-			args = []string{"--parse-metadata", "before_dl:" + dubsSummaryTemplate + ":(?P<meta_comment>.+)"}
-		case summary:
-			args = summaryArgs(opts)
+	case summary && langTags:
+		args = []string{"--parse-metadata", "before_dl:" + dubsSummaryTemplate + ":(?P<meta_comment>.+)"}
+	case summary:
+		args = summaryArgs(opts)
+	}
+	if opts.EmbedTags {
+		args = append(args, tagArgs(opts)...)
+	} else {
+		blank := blankedTags
+		if !summary {
+			// Nothing else fills the comment, which --embed-metadata would set to the URL
+			blank = append(slices.Clone(blankedTags), "comment")
 		}
-		if !opts.EmbedTags {
-			blank := blankedTags
-			if !summary {
-				// Nothing else fills the comment, which --embed-metadata would set to the URL
-				blank = append(slices.Clone(blankedTags), "comment")
-			}
-			for _, field := range blank {
-				args = append(args, "--parse-metadata", ":(?P<meta_"+field+">)")
-			}
+		for _, field := range blank {
+			args = append(args, "--parse-metadata", ":(?P<meta_"+field+">)")
 		}
-		args = append(args, "--embed-metadata")
-		if !chapters {
-			args = append(args, "--no-embed-chapters")
-		}
-	case chapters:
-		args = append(args, "--embed-chapters")
+	}
+	args = append(args, "--embed-metadata")
+	if !chapters {
+		args = append(args, "--no-embed-chapters")
 	}
 	if chapters {
 		// The chapter titles, so the popup can say how many went in
@@ -632,7 +637,13 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 		return args
 	}
 	if opts.EmbedThumbnail {
+		if opts.Kind == "audio" {
+			args = append(args, coverArgs...)
+		}
 		args = append(args, "--embed-thumbnail")
+		if opts.Kind == "audio" && opts.AudioFormat == "mp3" {
+			args = append(args, "--postprocessor-args", "EmbedThumbnail+ffmpeg_o:-id3v2_version 4")
+		}
 	}
 	if opts.EmbedSubs && opts.Kind == "video" && !opts.Clipped() {
 		args = append(args, "--sub-langs", SubtitleLangs, "--sleep-subtitles", "1", "--embed-subs",
@@ -641,6 +652,36 @@ func metadataArgs(opts JobOptions, langTags bool) []string {
 			"--print", "before_dl:"+SubsPrefix+"%(requested_subtitles.:.{name,ext})j")
 	}
 	return args
+}
+
+// tagArgs trims what --embed-metadata writes with Tags on to fields that mean something.
+//
+//   - Genre: yt-dlp falls back to the YouTube category or the whole keyword list when the
+//     source has no genre. %(genre|)s is empty then, and an empty meta_genre deletes the tag.
+//   - Audio: the description goes in once, not again as synopsis. A title shaped
+//     "Artist - Title" with no artist from the source (an upload rather than a YouTube Music
+//     track) is split across the two tags; the filename keeps the whole title. The FROM is
+//     "<artist>/<title>", so the regex, anchored on a leading "/", only matches when the
+//     artist is empty. yt-dlp splits the argument on its first ":", so FROM has none.
+func tagArgs(opts JobOptions) []string {
+	args := []string{"--parse-metadata", "%(genre|)s:(?P<meta_genre>.*)"}
+	if opts.Kind == "audio" {
+		args = append(args,
+			"--parse-metadata", ":(?P<meta_synopsis>)",
+			"--parse-metadata", "%(artist,creator|)s/%(title)s:^/(?P<meta_artist>.+?) - (?P<meta_title>.+)$")
+	}
+	return args
+}
+
+// coverArgs make an audio file's cover a square JPEG: YouTube's thumbnail is 16:9, which
+// players crop or letterbox, and EmbedThumbnail would store it as a large PNG. The crop runs
+// in ThumbnailsConvertor, which skips a thumbnail already in its target format, so a JPEG
+// source goes to PNG to still be cropped (YouTube's thumbnails are almost always webp). The
+// filter is double-quoted for yt-dlp's shlex split and single-quoted for ffmpeg's filter
+// parser, whose "," would otherwise end the filter inside min().
+var coverArgs = []string{
+	"--convert-thumbnails", "webp>jpg/png>jpg/jpg>png",
+	"--postprocessor-args", `ThumbnailsConvertor+ffmpeg_o:-vf "crop='min(iw,ih)':'min(iw,ih)'"`,
 }
 
 // WorkTemplate names the file a size-limited job downloads into outDir,
@@ -753,8 +794,9 @@ func wantsSummary(opts JobOptions) bool {
 }
 
 // blankedTags are the fields --embed-metadata would write from the video's info, emptied when
-// Tags is off so the stream summary goes in alone. "comment" is left out: the summary sets it.
-var blankedTags = []string{"title", "date", "description", "synopsis", "purl", "artist", "genre",
+// Tags is off so only the stream summary and the source URL go in. "comment" is left out (the
+// summary sets it) and so is "purl", the URL, which is always kept.
+var blankedTags = []string{"title", "date", "description", "synopsis", "artist", "genre",
 	"album", "album_artist", "composer", "track", "disc", "show", "season_number", "episode_id", "episode_sort"}
 
 // PartsDirName is the folder inside each output folder that holds yt-dlp's intermediates
