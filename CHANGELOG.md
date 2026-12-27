@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [2.17.1] - 2026-12-27
 
+### Changed
+
+- **Helper:** A release that doesn't change the helper offers the same setup file as the one before,
+  so its version can be older than the add-on's.
+
 ### Fixed
 
 - **Options:** The hint under "Update yt-dlp automatically" says that yt-dlp is checked once a day

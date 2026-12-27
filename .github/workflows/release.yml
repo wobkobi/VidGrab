@@ -91,16 +91,32 @@ jobs:
           node scripts/release-notes.mjs "$VERSION" ${since:+--since "$since"} --out "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
 
-      # Built before the AMO submission, which can't be taken back, so a failed build stops the
-      # release first. windres embeds the Windows helper's icon and version details.
-      - name: Build the helper
+      # Reuse the last release's setup exe when the helper hasn't changed: Windows and antivirus
+      # tools judge the exact file, so a rebuild that differs only in its version starts from
+      # nothing. Any doubt about the old exe builds a new one. Runs before the AMO submission,
+      # which can't be taken back, so a failed build stops the release first.
+      - name: Get the helper
         if: steps.version.outputs.new == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          node scripts/build-helper.mjs
           mkdir -p release
-          cp "dist/VidGrab-$VERSION-setup-x64.exe" release/
+          read -r tag name digest < <(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq \
+            '.tag_name as $t | .assets[] | select(.name | endswith("-setup-x64.exe")) | "\($t) \(.name) \(.digest)"') || true
+          if [ -n "$tag" ] &&
+            git fetch -q --depth 1 origin "refs/tags/$tag:refs/tags/$tag" &&
+            git diff --quiet "$tag" HEAD -- helper scripts/build-helper.mjs \
+              ':(exclude)*_test.go' ':(exclude)*/testdata/*' &&
+            gh release download "$tag" -p "$name" -D "$RUNNER_TEMP/helper" &&
+            echo "${digest#sha256:}  $RUNNER_TEMP/helper/$name" | sha256sum -c -; then
+            echo "The helper hasn't changed since $tag, reusing $name."
+            cp "$RUNNER_TEMP/helper/$name" release/
+          else
+            echo "Building a new helper."
+            node scripts/build-helper.mjs
+            cp "dist/VidGrab-$VERSION-setup-x64.exe" release/
+          fi
 
       # --approval-timeout 0 returns once AMO has the version, without waiting for the review,
       # which can take days. Firefox picks the version up from AMO after it is approved. AMO

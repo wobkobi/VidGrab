@@ -17,7 +17,7 @@ Download YouTube videos, Shorts, playlists and music from Firefox on Windows, wi
 You need Windows 10 or 11 and Firefox 142 or newer. VidGrab has two parts: an **add-on** that puts the buttons on YouTube, and a **helper** program that does the downloading. An add-on can't save and convert videos by itself.
 
 1. **Install the add-on.** Open [VidGrab for YouTube](https://addons.mozilla.org/firefox/addon/vidgrab/) in Firefox and click **Add to Firefox**.
-2. **Download the helper.** Open the [latest release](https://github.com/wobkobi/VidGrab/releases/latest) and click the file ending in `setup-x64.exe`.
+2. **Download the helper.** Open the [latest release](https://github.com/wobkobi/VidGrab/releases/latest) and click the file ending in `setup-x64.exe`. Its version can be older than the add-on's, because the helper only gets a new one when it changes.
 3. **Double-click the file you downloaded.** If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. [Why does it say that?](#is-it-safe)
 4. **Read what it will install, then press Enter.** Press **N** instead to cancel; nothing is changed until you agree.
 
