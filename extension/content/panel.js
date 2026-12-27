@@ -917,8 +917,8 @@ ${detail}`);
    *
    * Above the button the panel hangs from its bottom edge, so any shrink would move its top
    * (or, holding the top, open a gap over the button). Its height there never drops below the
-   * tallest it has been since the side was picked: the loaded panel keeps the loading height,
-   * with the spare space at the bottom.
+   * tallest it has been since the side was picked or the user last changed a choice: the loaded
+   * panel keeps the loading height, with the spare space at the bottom.
    */
   function position() {
     if (!state) return;
@@ -1089,14 +1089,25 @@ ${detail}`);
       render();
     };
     ui.closeBtn.addEventListener("click", () => close({ restoreFocus: true }));
-    // Opening or closing Extras is the user resizing the panel, so above its button the
-    // height lock is dropped and the panel follows. Cleared on click, which runs before the
-    // details element toggles and the ResizeObserver re-places it.
-    ui.extrasToggle.addEventListener("click", () => {
+    // A choice the user makes can resize the panel (Extras opening, a preset switching tabs, a
+    // max size showing its field), so above its button the height lock is dropped and the
+    // panel follows; the next placement locks the new height. Cleared before the change is
+    // drawn (on click, before Extras toggles, and on change in the capture phase), and the
+    // style too: a shrink held by min-height never resizes the panel, so nothing re-places it.
+    const unlockHeight = () => {
       state.minHeight = 0;
+      ui.root.style.minHeight = "";
+    };
+    ui.extrasToggle.addEventListener("click", unlockHeight);
+    ui.root.addEventListener("change", unlockHeight, true);
+    ui.videoTab.addEventListener("click", () => {
+      unlockHeight();
+      setOption("kind", "video");
     });
-    ui.videoTab.addEventListener("click", () => setOption("kind", "video"));
-    ui.audioTab.addEventListener("click", () => setOption("kind", "audio"));
+    ui.audioTab.addEventListener("click", () => {
+      unlockHeight();
+      setOption("kind", "audio");
+    });
     ui.quality.addEventListener("change", () => setOption("quality", ui.quality.value));
     ui.codec.addEventListener("change", () => setOption("codec", ui.codec.value));
     ui.container.addEventListener("change", () => setOption("container", ui.container.value));

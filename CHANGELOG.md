@@ -5,6 +5,32 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each bullet starts with the area it changes
 (`- **Popup:** ...`); a release's notes on GitHub are its section regrouped by area.
 
+## [2.16.0] - 2026-12-27
+
+### Added
+
+- **Downloads:** An audio file's cover is square, cropped from the middle of the video's 16:9
+  thumbnail, and a small JPEG instead of a large PNG. Videos keep the full thumbnail.
+- **Downloads:** An audio file whose source names no artist and whose title reads
+  "Artist - Title" is tagged with that artist and title. The filename keeps the whole title.
+- **Downloads:** Every file keeps its source link in its tags, even with Tags off, so the link
+  survives a copy to another drive or a retag, which lose the video id the helper stores.
+
+### Changed
+
+- **Downloads:** MP3 tags are ID3v2.4 with UTF-8 text, so titles in any language read correctly.
+  The ID3v1 tag stays, because Windows Explorer shows the stream summary only from it.
+- **Downloads:** The genre tag is written only when the source gives a real genre, not YouTube's
+  category or the video's keyword list, and an audio file stores its description once.
+
+- **Dependencies:** Minor updates of the Go team's `golang.org/x` modules merge on their own
+  once CI passes. They stay below 1.0 but keep compatibility, so each one waited for review.
+
+### Fixed
+
+- **Panel:** Above its button, the panel fits its contents again after a preset, tab or other
+  choice changes them, instead of keeping the taller height with empty space at the bottom.
+
 ## [2.15.2] - 2026-12-22
 
 ### Fixed

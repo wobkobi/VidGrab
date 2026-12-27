@@ -242,9 +242,9 @@ func TestSummaryPerKind(t *testing.T) {
 	for _, c := range cases {
 		c.opts.EmbedTags = true
 		args := BuildArgs(c.opts, testURL, testOut, false, 4, true, testTools)
-		// With tags on, only the summary is parsed
+		// With tags on, the summary is parsed first and then only tagArgs' fields, nothing blanked
 		got := parsed(args)
-		if len(got) != 1 || got[0] != "before_dl:"+c.want+suffix {
+		if len(got) != 1+len(parsed(tagArgs(c.opts))) || got[0] != "before_dl:"+c.want+suffix {
 			t.Errorf("%s: parse-metadata %v", c.opts.Kind, got)
 		}
 		// yt-dlp splits the argument on ":", so the template must not contain one
@@ -1162,11 +1162,13 @@ func TestExtrasOf(t *testing.T) {
 }
 
 func TestMetadataArgs(t *testing.T) {
-	// The flags after the summary, any blanked fields and the prints (checked below)
+	// The flags after the summary, any blanked fields and the prints (checked below), less the
+	// ffmpeg arguments and thumbnail conversion (TestMP3Tags)
 	flags := func(args []string) []string {
 		var out []string
 		for i := 0; i < len(args); i++ {
-			if args[i] == "--parse-metadata" || args[i] == "--print" {
+			switch args[i] {
+			case "--parse-metadata", "--print", "--postprocessor-args", "--convert-thumbnails":
 				i++
 				continue
 			}
@@ -1196,9 +1198,9 @@ func TestMetadataArgs(t *testing.T) {
 		{"clip", all(func(o *JobOptions) { o.ClipStart = 30 }), []string{"--embed-metadata", "--no-embed-chapters", "--embed-thumbnail"}},
 		// The size-limited re-encode keeps one video and one audio stream
 		{"sized", all(func(o *JobOptions) { o.MaxSizeMB = 10 }), []string{"--embed-metadata"}},
-		// An MKV gets no stream summary, so nothing needs --embed-metadata without Tags
-		{"mkv none", mkv(DefaultJobOptions()), nil},
-		{"mkv chapters only", func() JobOptions { o := mkv(DefaultJobOptions()); o.EmbedChapters = true; return o }(), []string{"--embed-chapters"}},
+		// An MKV gets no stream summary, but --embed-metadata still writes the source URL
+		{"mkv none", mkv(DefaultJobOptions()), []string{"--embed-metadata", "--no-embed-chapters"}},
+		{"mkv chapters only", func() JobOptions { o := mkv(DefaultJobOptions()); o.EmbedChapters = true; return o }(), []string{"--embed-metadata"}},
 		{"mkv all", all(func(o *JobOptions) { o.Container = "mkv" }), append([]string{"--embed-metadata", "--embed-thumbnail"}, subs...)},
 		{"mkv tags no chapters", func() JobOptions { o := mkv(DefaultJobOptions()); o.EmbedTags = true; return o }(), []string{"--embed-metadata", "--no-embed-chapters"}},
 	}
@@ -1219,7 +1221,7 @@ func TestMetadataArgs(t *testing.T) {
 		if printed(SubsPrefix) != slices.Contains(args, "--embed-subs") {
 			t.Errorf("%s: subtitles print %v", c.name, printed(SubsPrefix))
 		}
-		summary := slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "meta_comment") })
+		summary := slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "meta_comment>.+") })
 		if want := !strings.HasPrefix(c.name, "mkv"); summary != want {
 			t.Errorf("%s: stream summary %v, want %v", c.name, summary, want)
 		}
@@ -1236,6 +1238,85 @@ func TestMetadataArgs(t *testing.T) {
 func mkv(opts JobOptions) JobOptions {
 	opts.Container = "mkv"
 	return opts
+}
+
+// ppas returns the --postprocessor-args values in args.
+func ppas(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--postprocessor-args" && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+func TestMP3Tags(t *testing.T) {
+	const (
+		thumbV24 = "EmbedThumbnail+ffmpeg_o:-id3v2_version 4"
+		crop     = `ThumbnailsConvertor+ffmpeg_o:-vf "crop='min(iw,ih)':'min(iw,ih)'"`
+		split    = "%(artist,creator|)s/%(title)s:^/(?P<meta_artist>.+?) - (?P<meta_title>.+)$"
+		genre    = "%(genre|)s:(?P<meta_genre>.*)"
+		synopsis = ":(?P<meta_synopsis>)"
+	)
+	audio := func(format string) JobOptions {
+		opts := options(map[string]string{"kind": "audio", "audio_format": format, "audio_bitrate": "320"})
+		opts.EmbedTags, opts.EmbedThumbnail = true, true
+		return opts
+	}
+	video := DefaultJobOptions()
+	video.EmbedTags, video.EmbedThumbnail = true, true
+
+	mp3 := MetadataArgs(audio("mp3"))
+	if got := ppas(mp3); !slices.Equal(got, []string{crop, thumbV24}) {
+		t.Errorf("MP3 postprocessor args %q", got)
+	}
+	if i := slices.Index(mp3, "--convert-thumbnails"); i < 0 || mp3[i+1] != "webp>jpg/png>jpg/jpg>png" {
+		t.Error("MP3 cover not converted to JPEG")
+	}
+	if got := parsed(mp3); !slices.Contains(got, split) || !slices.Contains(got, genre) || !slices.Contains(got, synopsis) {
+		t.Errorf("MP3 parse-metadata %v", got)
+	}
+	// yt-dlp splits a --parse-metadata argument on its first ":", which must end the FROM
+	for _, arg := range parsed(tagArgs(audio("mp3"))) {
+		if from, _, _ := strings.Cut(arg, ":"); strings.Contains(from, ")s") != strings.HasPrefix(from, "%(") {
+			t.Errorf("FROM of %q is cut short", arg)
+		}
+	}
+
+	// The ID3 option is an mp3-muxer one; M4A still gets the square cover
+	if got := ppas(MetadataArgs(audio("m4a"))); !slices.Equal(got, []string{crop}) {
+		t.Errorf("M4A postprocessor args %q", got)
+	}
+
+	// A video keeps its 16:9 thumbnail, its description twice and its whole title
+	v := MetadataArgs(video)
+	if len(ppas(v)) > 0 || slices.Contains(v, "--convert-thumbnails") {
+		t.Errorf("video got audio-only args %q", v)
+	}
+	if got := parsed(v); slices.Contains(got, split) || slices.Contains(got, synopsis) || !slices.Contains(got, genre) {
+		t.Errorf("video parse-metadata %v", got)
+	}
+
+	// Without a thumbnail there is nothing to convert or embed, and ffmpeg writes ID3v2.4 itself
+	bare := audio("mp3")
+	bare.EmbedThumbnail = false
+	if got := ppas(MetadataArgs(bare)); len(got) > 0 {
+		t.Errorf("MP3 without cover postprocessor args %q", got)
+	}
+}
+
+func TestSourceURLAlwaysKept(t *testing.T) {
+	for _, opts := range []JobOptions{DefaultJobOptions(), mkv(DefaultJobOptions()),
+		options(map[string]string{"kind": "audio", "audio_format": "mp3"})} {
+		args := MetadataArgs(opts)
+		if !slices.Contains(args, "--embed-metadata") {
+			t.Errorf("%s %s: no --embed-metadata to write purl", opts.Kind, opts.Container)
+		}
+		if got := parsed(args); slices.Contains(got, ":(?P<meta_purl>)") || !slices.Contains(got, ":(?P<meta_title>)") {
+			t.Errorf("%s %s: parse-metadata %v", opts.Kind, opts.Container, got)
+		}
+	}
 }
 
 func TestParserReadsFormat(t *testing.T) {
